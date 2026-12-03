@@ -1,21 +1,33 @@
 import { useState, useRef, useEffect, useCallback } from "react";
+import { createPortal } from "react-dom";
 
 /* ═══════════════════════════════════════════════
    DESIGN TOKENS
 ═══════════════════════════════════════════════ */
 const C = {
-  cream:"#FAF6F1", paper:"#F3EDE3", latte:"#E8D9C5",
-  caramel:"#C9965A", espresso:"#2C1810", mocha:"#6B3D2E",
-  night:"#1A1F3A", nightAcc:"#5B6EE1", nightSoft:"#2D3460",
-  g100:"#F3F4F6", g200:"#E5E7EB", g300:"#D1D5DB",
-  g400:"#9CA3AF", g500:"#6B7280", g600:"#4B5563",
-  red:"#DC2626", redBg:"#FEF2F2", redLight:"#FCA5A5",
-  green:"#059669", greenBg:"#ECFDF5", greenLight:"#6EE7B7",
-  amber:"#D97706", amberBg:"#FFFBEB", amberLight:"#FCD34D",
-  blue:"#2563EB", blueBg:"#EFF6FF",
+  // 面と線（ニュートラル）
+  cream:"#F4F3F0",      // 画面の地
+  paper:"#EEECE8",      // 弱い塗り（入力済み・選択肢の地）
+  latte:"#E3E0DA",      // 区切り線・枠
+  // ブランド（焙煎したコーヒー豆の色）
+  espresso:"#2A201B",   // 主要テキスト・主ボタン
+  mocha:"#5B4337",      // 補助テキスト（濃）
+  caramel:"#B0712C",    // アクセント（クレマ）
+  // 夜の部
+  night:"#1F2442", nightAcc:"#4352A6", nightSoft:"#323A66",
+  // グレー
+  g100:"#F1F0ED", g200:"#E6E4E0", g300:"#CFCBC4",
+  g400:"#97928A", g500:"#6E6962", g600:"#4A4540",
+  // 状態色（確定=抹茶 / 提出・保留=クレマ / 要対応=赤）
+  red:"#B93A2C", redBg:"#FBEEEC", redLight:"#EDBDB5",
+  green:"#2E7A57", greenBg:"#EAF3EE", greenLight:"#AED3BF",
+  amber:"#A86A12", amberBg:"#FAF1E2", amberLight:"#E8CB95",
+  blue:"#3557B8", blueBg:"#EDF1FA",
 };
-const SERIF = "'Georgia','Hiragino Mincho ProN',serif";
-const SANS  = "'Hiragino Kaku Gothic ProN','Noto Sans JP',sans-serif";
+// 本文・見出しとも日本語に強いサンセリフに統一。ブランドロゴのみセリフ
+const SANS  = "-apple-system,BlinkMacSystemFont,'Hiragino Sans','Hiragino Kaku Gothic ProN','Noto Sans JP','Yu Gothic UI',sans-serif";
+const SERIF = SANS;
+const BRAND = "'Iowan Old Style','Palatino Linotype','Hiragino Mincho ProN',Georgia,serif";
 const TIMECLOCK_URL = "https://attendance.moneyforward.com/my_page";
 
 /* ═══════════════════════════════════════════════
@@ -36,6 +48,27 @@ const DAY_TIMES   = ["OP", "CL", ...genTimes(9, 21)];
 const NIGHT_TIMES = ["OP", "CL", ...genTimes(16, 22)];
 
 function isSentinel(v) { return v === "OP" || v === "CL"; }
+
+/* ─── PIN・秘密の答えの保護（平文で保存しない） ─── */
+// 形式: p1$<salt>$<hex>（PBKDF2-SHA256）。古い平文データはログイン時に自動で置き換える
+const HASH_ITER = 60000;
+const toHex = buf => [...new Uint8Array(buf)].map(b => b.toString(16).padStart(2, "0")).join("");
+async function hashSecret(value, salt) {
+  const sl = salt || toHex(crypto.getRandomValues(new Uint8Array(12)));
+  const key = await crypto.subtle.importKey("raw", new TextEncoder().encode(String(value)), "PBKDF2", false, ["deriveBits"]);
+  const bits = await crypto.subtle.deriveBits({ name:"PBKDF2", hash:"SHA-256", salt:new TextEncoder().encode(sl), iterations:HASH_ITER }, key, 256);
+  return `p1$${sl}$${toHex(bits)}`;
+}
+const isHashed = v => typeof v === "string" && v.startsWith("p1$");
+async function checkSecret(input, stored) {
+  if (stored == null || stored === "") return false;
+  if (!isHashed(stored)) return String(input) === String(stored);
+  const salt = stored.split("$")[1];
+  return (await hashSecret(input, salt)) === stored;
+}
+// ログイン中のユーザー情報には PIN などを持たせない
+const publicUser = u => { const c = { ...u }; ["pin","recoveryAnswer","recoveryCode"].forEach(k => delete c[k]);
+  Object.keys(c).forEach(k => { if (k.startsWith("__")) delete c[k]; }); return c; };
 
 // 開始時間に応じて選べる終了時間の候補を返す
 //  OP開始 → CL と すべての時刻 / 時刻開始 → CL と それより後の時刻 / CL開始 → CL のみ
@@ -153,8 +186,17 @@ async function showBrowserNotif(title, body, tag) {
 }
 
 // notifs が変わったとき：自分宛ての新着だけ通知する（初回読み込み分は通知しない）
+const _osShown = new Set();   // この端末でOS通知を出したID
 function handleNotifChange(data) {
   const arr = Array.isArray(data) ? data : (data && typeof data === "object" ? Object.values(data) : []);
+  // 取り消された（一覧から消えた）通知は、出してあるOS通知も閉じる
+  const alive = new Set(arr.filter(Boolean).map(n => n.id));
+  [..._osShown].forEach(id => {
+    if (alive.has(id)) return;
+    _osShown.delete(id);
+    try { navigator.serviceWorker && navigator.serviceWorker.getRegistration().then(r => r && r.getNotifications({ tag: "cafe-" + id }).then(l => l.forEach(x => x.close()))); } catch {}
+    try { window.dispatchEvent(new CustomEvent("cafe-toast-remove", { detail: { id } })); } catch {}
+  });
   if (!_notifSeeded) { arr.forEach(n => n && _shownNotifIds.add(n.id)); _notifSeeded = true; return; }
   const uid = window._cafeCurrentUserId;
   arr.forEach(n => {
@@ -164,7 +206,8 @@ function handleNotifChange(data) {
     try { window.dispatchEvent(new CustomEvent("cafe-toast", { detail: { text: n.text, type: n.type, id: n.id } })); } catch {}
     // 画面を見ていないとき（別アプリ・画面ロック直前など）はOS通知も出す
     if (document.visibilityState !== "visible" || !document.hasFocus()) {
-      showBrowserNotif("☕ Café Shift", n.text || "新しい通知があります", "cafe-" + n.id);
+      _osShown.add(n.id);
+      showBrowserNotif("Café Shift", stripEmoji(n.text) || "新しい通知があります", "cafe-" + n.id);
     }
   });
 }
@@ -188,44 +231,62 @@ function sendEmailNotif(toEmail, toName, text, type) {
 }
 
 // ───────── Firebase 同期レイヤー ─────────
-// 通信エラーを画面に知らせるためのイベント
-function emitSync(ok) {
-  try { window.dispatchEvent(new CustomEvent("cafe-sync", { detail: { ok } })); } catch {}
+// 方針
+//  ・サーバー(Firebase)が正。ただし最後に読めた内容を端末にキャッシュし、リロード直後も即表示
+//  ・保存は「最新のサーバー値」に変更を当てて書き込む（同時操作で他人の入力を消さない）
+//  ・失敗した保存は捨てずに待ち行列へ。電波が戻れば自動で再送
+//  ・権限エラー(ルール期限切れ等)は通常の通信エラーと区別して表示
+const SESSION_KEY = () => `cafeSession:${_testMode ? "cafeshift_test" : "cafeshift"}`;
+const NS = () => (_testMode ? "cafeshift_test" : "cafeshift");
+const cacheKey = key => `cafeCache:${NS()}:${key}`;
+function readCache(key) {
+  try { const v = localStorage.getItem(cacheKey(key)); return v === null ? undefined : JSON.parse(v); } catch { return undefined; }
 }
-const sleep = ms => new Promise(r => setTimeout(r, ms));
+function writeCache(key, sv) {   // sv は ser() 済みの文字列
+  try { if (sv === "null") localStorage.removeItem(cacheKey(key)); else localStorage.setItem(cacheKey(key), sv); } catch {}
+}
 
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+class FbError extends Error { constructor(kind, msg) { super(msg); this.kind = kind; } } // kind: "denied" | "offline"
+
+async function fbFetch(url, opts) {
+  let res;
+  try { res = await fetch(url, opts); } catch (e) { throw new FbError("offline", "network"); }
+  if (res.status === 401 || res.status === 403) throw new FbError("denied", "HTTP " + res.status);
+  if (!res.ok) throw new FbError("offline", "HTTP " + res.status);
+  return res;
+}
 // 読み込み（失敗は例外）。null → undefined（＝データなし）
 async function fbGet(key) {
-  const res = await fetch(fbPath(key));
-  if (!res.ok) throw new Error("GET " + res.status);
-  const data = await res.json();
+  const data = await (await fbFetch(fbPath(key))).json();
   return data === null ? undefined : data;
 }
-// 初回読み込み用（失敗しても落とさない）
-async function fbRead(key) { try { return await fbGet(key); } catch { return undefined; } }
-
 async function fbPut(key, value) {
-  const res = await fetch(fbPath(key), {
-    method: "PUT",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(value)
-  });
-  if (!res.ok) throw new Error("PUT " + res.status);
+  await fbFetch(fbPath(key), { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(value) });
 }
-// 最大3回までリトライ
+// 一時的な失敗だけ短くリトライ（権限エラーは即失敗）
 async function withRetry(fn) {
   let err;
   for (let i = 0; i < 3; i++) {
-    try { return await fn(); } catch (e) { err = e; await sleep(600 * (i + 1)); }
+    try { return await fn(); } catch (e) { err = e; if (e.kind === "denied") break; await sleep(500 * (i + 1)); }
   }
   throw err;
 }
 
-const _lastVal   = {};  // key -> 最後に同期した内容(JSON文字列)。空は "null" に正規化
+const _lastVal   = {};  // key -> 最後にサーバーと一致した内容(ser済み)
 const _pending   = {};  // key -> 書き込み処理中の件数
 const _chain     = {};  // key -> 書き込みを順番に流すPromise
 const _setterMap = {};  // key -> [setState関数]
 const _sseOpen   = {};  // key -> SSEが接続中か
+const _queue     = [];  // 保存に失敗して再送待ちの変更 [{key, updater, initial}]
+
+// 同期状態を画面に知らせる  state: "ok" | "offline" | "denied"
+let _syncState = "ok";
+function emitSync(state) {
+  if (state) _syncState = state;
+  try { window.dispatchEvent(new CustomEvent("cafe-sync", { detail: { state: _syncState, queued: _queue.length } })); } catch {}
+}
+const queuedFor = key => _queue.some(q => q.key === key);
 
 // Firebaseは空の配列/オブジェクトを保存しないので、空は "null" として扱う
 function ser(v) {
@@ -235,17 +296,18 @@ function ser(v) {
   return JSON.stringify(v);
 }
 
-// 他の端末の変更（またはリセット）を画面に反映
+// サーバーの内容（他の端末の変更・リセットを含む）を画面に反映
 function applyRemote(key, data) {
-  if (_pending[key] > 0) return;           // 自分の保存中は上書きしない
+  if (_pending[key] > 0 || queuedFor(key)) return;   // 自分の未保存の変更がある間は上書きしない
   const sv = ser(data);
+  writeCache(key, sv);
   if (sv === _lastVal[key]) return;
   _lastVal[key] = sv;
   (_setterMap[key] || []).forEach(fn => fn(sv === "null" ? null : data));
   if (key === "notifs") handleNotifChange(data);
 }
 
-// 読み取り → 更新関数を最新データに適用 → 書き込み（同時保存で他人の入力を消さないため）
+// 読み取り → 変更を最新データに適用 → 書き込み
 function persistWrite(key, updater, initial) {
   _pending[key] = (_pending[key] || 0) + 1;
   const run = async () => {
@@ -257,16 +319,40 @@ function persistWrite(key, updater, initial) {
       } else next = updater;
       await withRetry(() => fbPut(key, next));
       _lastVal[key] = ser(next);
-      emitSync(true);
+      writeCache(key, _lastVal[key]);
       return next;
-    } catch (e) {
-      emitSync(false);
-      throw e;
     } finally { _pending[key]--; }
   };
   const p = (_chain[key] || Promise.resolve()).then(run, run);
   _chain[key] = p.catch(() => {});
   return p;
+}
+
+// 失敗した保存を順番に再送
+let _flushing = false;
+async function flushQueue() {
+  if (_flushing || _queue.length === 0) return;
+  _flushing = true;
+  try {
+    while (_queue.length) {
+      const q = _queue[0];
+      try {
+        const next = await persistWrite(q.key, q.updater, q.initial);
+        _queue.shift();
+        if (!queuedFor(q.key)) (_setterMap[q.key] || []).forEach(fn => fn(ser(next) === "null" ? null : next));
+      } catch (e) { emitSync(e.kind || "offline"); return; }
+    }
+    emitSync("ok");
+  } finally { _flushing = false; }
+}
+if (typeof window !== "undefined") {
+  setInterval(flushQueue, 5000);
+  window.addEventListener("online", flushQueue);
+  document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") flushQueue(); });
+  // 未保存の変更があるまま閉じようとしたら警告
+  window.addEventListener("beforeunload", (e) => {
+    if (_queue.length || Object.values(_pending).some(n => n > 0)) { e.preventDefault(); e.returnValue = ""; }
+  });
 }
 
 // リアルタイム受信（SSE）。切れたらポーリングで補う
@@ -279,36 +365,60 @@ function fbListen(key) {
         const d = JSON.parse(e.data);
         if (!d) return;
         if (d.path === "/") applyRemote(key, d.data);
-        else fbRead(key).then(v => applyRemote(key, v));   // 部分更新は取り直す
+        else fbGet(key).then(v => applyRemote(key, v)).catch(() => {});   // 部分更新は取り直す
       } catch {}
     };
     es.addEventListener("put", onEvt);
     es.addEventListener("patch", onEvt);
-    es.onerror = () => { _sseOpen[key] = false; };           // ブラウザが自動で再接続する
+    es.onerror = () => { _sseOpen[key] = false; };
     return es;
   } catch { return null; }
 }
 
-// SSEが繋がっていないキーだけ3秒ごとに取得 / 念のため全キーを60秒ごとに再取得
+// 読み込みの成否で状態を更新（保存待ちがある間は「ok」にしない）
+async function pull(key) {
+  try {
+    applyRemote(key, await fbGet(key));
+    if (_syncState !== "ok" && _queue.length === 0) emitSync("ok");
+  } catch (e) { if (_syncState !== "denied" || e.kind === "denied") emitSync(e.kind || "offline"); }
+}
+// SSEが繋がっていないキーは3秒ごと、全キーも60秒ごとに再取得
 let _tick = 0;
-setInterval(async () => {
+if (typeof window !== "undefined") setInterval(() => {
   _tick++;
   const full = _tick % 20 === 0;
   for (const key of Object.keys(_setterMap)) {
     if (_sseOpen[key] && !full) continue;
-    try { applyRemote(key, await fbGet(key)); } catch {}
+    pull(key);
   }
 }, 3000);
 
+// 開いていたタブを端末に記憶（リロード後も同じ画面に戻る）
+function useRememberedTab(role, def, allowed) {
+  const k = `cafeTab:${role}`;
+  const [tab, setTabRaw] = useState(() => { try { const v = localStorage.getItem(k); return allowed.includes(v) ? v : def; } catch { return def; } });
+  const setTab = useCallback(v => { setTabRaw(v); try { localStorage.setItem(k, v); } catch {} }, [k]);
+  return [tab, setTab];
+}
+
 function usePersist(key, initial) {
-  const [val, setVal] = useState(initial);
   const initRef = useRef(initial);
+  // 端末キャッシュがあれば即表示（リロード直後も空にならない）
+  const [val, setVal] = useState(() => {
+    const c = readCache(key);
+    if (c !== undefined) {
+      _lastVal[key] = ser(c);
+      if (key === "notifs") handleNotifChange(c);   // 既存の通知は「新着」扱いしない
+      return c;
+    }
+    return initial;
+  });
 
   useEffect(() => {
     const handler = (fresh) => setVal(fresh === null || fresh === undefined ? initRef.current : fresh);
     if (!_setterMap[key]) _setterMap[key] = [];
     _setterMap[key].push(handler);
-    fbRead(key).then(loaded => applyRemote(key, loaded));   // 初回読み込み
+    pull(key);
     const es = fbListen(key);
     return () => {
       if (es) es.close();
@@ -317,12 +427,17 @@ function usePersist(key, initial) {
   }, [key]);
 
   const setAndSave = useCallback((updater) => {
-    // ① 画面はすぐ更新（体感を速く）
+    // ① 画面はすぐ更新
     setVal(prev => typeof updater === "function" ? updater(prev) : updater);
-    // ② 保存は「最新のサーバー値」に対して行う
+    // ② 保存。すでに再送待ちがあれば順番を守るため後ろに並ぶ
+    if (_queue.length) { _queue.push({ key, updater, initial: initRef.current }); emitSync(); flushQueue(); return; }
     persistWrite(key, updater, initRef.current).then(next => {
-      if (!_pending[key]) setVal(ser(next) === "null" ? initRef.current : next);
-    }).catch(() => {});
+      if (!_pending[key] && !queuedFor(key)) setVal(ser(next) === "null" ? initRef.current : next);
+      if (_syncState !== "ok") emitSync("ok");
+    }).catch((e) => {
+      _queue.push({ key, updater, initial: initRef.current });
+      emitSync(e.kind || "offline");
+    });
   }, [key]);
 
   return [val, setAndSave];
@@ -337,13 +452,13 @@ export default function App() {
     // Force correct viewport meta (overrides any parent iframe settings)
     let vp = document.querySelector('meta[name="viewport"]');
     if (!vp) { vp = document.createElement("meta"); vp.name = "viewport"; document.head.appendChild(vp); }
-    vp.content = "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no";
+    vp.content = "width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover";
     const addMeta=(n,c)=>{if(!document.querySelector(`meta[name="${n}"]`)){const m=document.createElement("meta");m.name=n;m.content=c;document.head.appendChild(m);}};
     addMeta("apple-mobile-web-app-capable","yes");
-    addMeta("apple-mobile-web-app-status-bar-style","black-translucent");
+    addMeta("apple-mobile-web-app-status-bar-style","default");
     addMeta("apple-mobile-web-app-title","Café Shift");
     addMeta("mobile-web-app-capable","yes");
-    addMeta("theme-color","#2C1810");
+    addMeta("theme-color","#FFFFFF");
 
     // Global CSS reset to prevent layout drift
     const style = document.createElement("style");
@@ -362,7 +477,12 @@ export default function App() {
         font-size: 16px; /* prevents iOS zoom on focus */
         -webkit-appearance: none;
       }
-      button { cursor: pointer; }
+      button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+      body { background: #F4F3F0; color: #2A201B; -webkit-font-smoothing: antialiased; }
+      button:active { transform: scale(0.985); }
+      :focus-visible { outline: 2px solid #B0712C; outline-offset: 2px; }
+      input:focus, select:focus, textarea:focus { border-color: #2A201B !important; box-shadow: 0 0 0 3px rgba(42,32,27,0.08); }
+      @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
     `;
     if (!document.getElementById("cafe-shift-global")) document.head.appendChild(style);
     return () => {}; // keep styles on unmount (app lifetime)
@@ -394,9 +514,20 @@ export default function App() {
   const [month, setMonth] = useState(() => (now.getMonth() + 1) % 12);
   const [adminEmail, setAdminEmail] = usePersist("adminEmail", "");
 
-  // view & user are session-only (not persisted — intentional: re-login on reload)
-  const [view, setView]           = useState("login");
-  const [user, setUser]           = useState(null);
+  // ログイン状態はこの端末に保存（リロードやアプリを閉じても入り直さなくてよい。30日で失効）
+  const restored = useState(() => { try {
+    const v = JSON.parse(localStorage.getItem(SESSION_KEY()) || "null");
+    if (v && v.user && Date.now() - (v.at || 0) < 30 * 864e5) return v;
+  } catch {} return null; })[0];
+  const [view, setView]           = useState(() => restored ? (restored.user.role==="admin" ? "admin" : "choose") : "login");
+  const [user, setUser]           = useState(() => restored ? restored.user : null);
+  if (user && window._cafeCurrentUserId === undefined) window._cafeCurrentUserId = user.id;
+  useEffect(() => {
+    try {
+      if (user && ["choose","staff","admin"].includes(view)) localStorage.setItem(SESSION_KEY(), JSON.stringify({ user, view, at: Date.now() }));
+      else if (!user) localStorage.removeItem(SESSION_KEY());
+    } catch {}
+  }, [user, view]);
   const [setupSummary, setSetupSummary] = useState(null); // {pin,question,answer} — shown once after first setup
   // テストモード: 切替時はページを再読み込みして、読み込み先(本番/テスト)を完全に切り替える
   const testMode = _testMode;
@@ -408,13 +539,14 @@ export default function App() {
   };
   // 画面内バナー / 通信エラー / 通知設定ガイド
   const [toast, setToast] = useState(null);
-  const [syncErr, setSyncErr] = useState(false);
+  const [sync, setSync] = useState({ state: "ok", queued: 0 });   // 保存・通信の状態
   const [notifGuide, setNotifGuide] = useState(false);
   const monthKey = `${year}-${String(month+1).padStart(2,"0")}`;
 
   // Mark app as ready after initial load (≈1s for storage reads)
+  // 端末キャッシュがあれば待たずに表示。初回（キャッシュなし）だけ読み込みを少し待つ
   useEffect(() => {
-    const t = setTimeout(() => setAppReady(true), 1200);
+    const t = setTimeout(() => setAppReady(true), readCache("staff") !== undefined ? 0 : 1200);
     return () => clearTimeout(t);
   }, []);
 
@@ -422,8 +554,10 @@ export default function App() {
   useEffect(() => {
     registerSW();
     const onToast = (e) => { setToast(e.detail); try { navigator.vibrate && navigator.vibrate(150); } catch {} };
-    const onSync  = (e) => setSyncErr(!e.detail.ok);
+    const onSync  = (e) => setSync(e.detail);
     window.addEventListener("cafe-toast", onToast);
+    const onToastRemove = (e) => setToast(t => (t && t.id === e.detail.id) ? null : t);
+    window.addEventListener("cafe-toast-remove", onToastRemove);
     window.addEventListener("cafe-sync", onSync);
     return () => { window.removeEventListener("cafe-toast", onToast); window.removeEventListener("cafe-sync", onSync); };
   }, []);
@@ -452,12 +586,13 @@ export default function App() {
   function prevM() { if(month===0){setYear(y=>y-1);setMonth(11);}else setMonth(m=>m-1); }
   function nextM() { if(month===11){setYear(y=>y+1);setMonth(0);}else setMonth(m=>m+1); }
 
-  function loginDone(u) {
+  async function loginDone(u) {
     if (u.__selfRegister) {
       // Brand new user self-registration: add to staff list then setup
       const newId = Date.now(); // 同時に登録しても番号がかぶらない
-      const newStaff = {id:newId, name:u.name, pin:u.__setupPIN,
-        recoveryQuestion:u.__setupQ, recoveryAnswer:u.__setupA, recoveryCode:null};
+      const [hp, ha] = await Promise.all([hashSecret(u.__setupPIN), hashSecret(u.__setupA)]);
+      const newStaff = {id:newId, name:u.name, pin:hp,
+        recoveryQuestion:u.__setupQ, recoveryAnswer:ha, recoveryCode:null};
       setStaff(prev=>[...prev, newStaff]);
       const clean = {id:newId, name:u.name, role:"staff"};
       setUser(clean);
@@ -467,10 +602,12 @@ export default function App() {
     }
     if (u.__setupPIN) {
       // First-time: save PIN + secret question/answer
+      const [hp, ha] = await Promise.all([hashSecret(u.__setupPIN), hashSecret(u.__setupA)]);
       setStaff(prev => prev.map(s => s.id===u.id
-        ? {...s, pin:u.__setupPIN, recoveryQuestion:u.__setupQ, recoveryAnswer:u.__setupA, recoveryCode:null}
+        ? {...s, pin:hp, recoveryQuestion:u.__setupQ, recoveryAnswer:ha, recoveryCode:null}
         : s));
-      const clean = {...u}; delete clean.__setupPIN; delete clean.__setupQ; delete clean.__setupA;
+      const clean = publicUser(u);
+      window._cafeCurrentUserId = clean.id;
       setUser(clean);
       // Store summary for the confirmation screen (shown once only)
       setSetupSummary({ pin:u.__setupPIN, question:u.__setupQ, answer:u.__setupA });
@@ -479,8 +616,10 @@ export default function App() {
     }
     if (u.__changePIN) {
       // Self-service PIN change — keep secret Q&A intact
-      setStaff(prev => prev.map(s => s.id===u.id ? {...s, pin:u.__changePIN} : s));
-      const clean = {...u}; delete clean.__changePIN;
+      const hp = await hashSecret(u.__changePIN);
+      setStaff(prev => prev.map(s => s.id===u.id ? {...s, pin:hp} : s));
+      const clean = publicUser(u);
+      window._cafeCurrentUserId = clean.id;
       setUser(clean);
       setView("choose");
       return;
@@ -495,12 +634,26 @@ export default function App() {
         ts:new Date().toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"}),read:false}]);
       return;
     }
+    // 古い平文のPIN・秘密の答えは、正しくログインできたタイミングで保護形式に置き換える
+    if (u.__migrate) {
+      const m = u.__migrate;
+      const upd = {};
+      if (m.pin) upd.pin = await hashSecret(m.pin);
+      if (m.answer) upd.recoveryAnswer = await hashSecret(m.answer);
+      if (Object.keys(upd).length) setStaff(prev => prev.map(s => s.id===u.id ? {...s, ...upd} : s));
+    }
+    u = publicUser(u);
     setUser(u);
     window._cafeCurrentUserId = u.id;
     if (u.role === "admin") setView("admin");
     else setView("choose");
   }
-  function logout() { setUser(null); window._cafeCurrentUserId = undefined; setView("login"); }
+  function logout() { setUser(null); window._cafeCurrentUserId = undefined; setView("login");
+    try { localStorage.removeItem(SESSION_KEY()); } catch {} }
+  // 削除されたスタッフのログイン状態は解除する（読み込み完了後に判定）
+  useEffect(() => {
+    if (appReady && user && user.role === "staff" && Array.isArray(staff) && staff.length && !staff.some(s => String(s.id) === String(user.id))) logout();
+  }, [appReady, staff, user && user.id]);
 
   const ctx = {
     staff, setStaff, nightDays, setNightDays,
@@ -517,8 +670,8 @@ export default function App() {
     adminEmail, setAdminEmail,
     openNotifGuide: () => setNotifGuide(true),
   };
-  function pushNotif(to, type, text) {
-    setNotifs(prev=>[...prev,{id:Date.now()+Math.random(),to,type,text,ts:nowTime(),read:false}].slice(-300));
+  function pushNotif(to, type, text, extra) {
+    setNotifs(prev=>[...prev,{id:Date.now()+Math.random(),to,type,text,ts:nowTime(),read:false,...(extra||{})}].slice(-300));
     // メール通知（設定済みの場合のみ。ロック画面に届く）
     if (emailEnabled()) {
       const target = String(to)==="0" ? {email:adminEmail, name:"管理者"} : staff.find(x=>String(x.id)===String(to));
@@ -530,9 +683,9 @@ export default function App() {
 
   const loadingScreen = (
     <div style={{position:"fixed",inset:0,
-      background:`linear-gradient(155deg,${C.espresso} 0%,${C.mocha} 55%,#3D200E 100%)`,
+      background:C.cream,
       display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:16}}>
-      <div style={{fontSize:56}}>☕</div>
+      <div style={{width:64,height:64,borderRadius:20,background:C.paper,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px"}}><Icon name="calendar" size={30} color={C.espresso}/></div>
       <div style={{fontFamily:SERIF,fontSize:28,color:"#fff",letterSpacing:2}}>Café Shift</div>
       <div style={{color:"rgba(255,255,255,0.6)",fontSize:13,fontFamily:SANS}}>データを読み込み中...</div>
       <div style={{width:48,height:4,borderRadius:4,background:"rgba(255,255,255,0.15)",overflow:"hidden",marginTop:4}}>
@@ -547,7 +700,7 @@ export default function App() {
   if (!appReady)               screen = loadingScreen;
   else if (view === "login")     screen = <Login staff={staff} onLogin={loginDone} testMode={testMode} setTestMode={setTestMode}/>;
   else if (view === "setupDone") screen = <SetupDoneScreen user={user} summary={setupSummary} onOk={()=>{ setSetupSummary(null); setView("choose"); }} />;
-  else if (view === "choose")    screen = <ChooseAction user={user} onShift={()=>setView("staff")} onLogout={logout} testMode={testMode}/>;
+  else if (view === "choose")    screen = <ChooseAction user={user} ctx={ctx} onShift={()=>setView("staff")} onLogout={logout} testMode={testMode}/>;
   else if (view === "staff")     screen = <StaffApp user={user} ctx={ctx} />;
   else if (view === "admin")     screen = <AdminApp ctx={ctx} />;
 
@@ -568,22 +721,20 @@ export default function App() {
       {screen}
       {appReady && toast && (
         <div onClick={()=>setToast(null)} role="alert"
-          style={{position:"fixed",top:"max(10px, env(safe-area-inset-top))",left:12,right:12,zIndex:10001,
-            maxWidth:456,margin:"0 auto",background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,color:"#fff",
+          style={{position:"fixed",top:"calc(8px + env(safe-area-inset-top))",left:12,right:12,zIndex:10003,
+            maxWidth:456,margin:"0 auto",background:`${C.espresso}`,color:"#fff",
             borderRadius:16,padding:"12px 14px",display:"flex",alignItems:"center",gap:10,cursor:"pointer",
             boxShadow:"0 8px 28px rgba(0,0,0,0.35)",animation:"toastIn 0.3s ease-out",fontFamily:SANS}}>
-          <span style={{fontSize:22}}>{toast.icon||"🔔"}</span>
-          <div style={{flex:1,fontSize:13,lineHeight:1.5,fontWeight:600}}>{toast.text}</div>
-          <span style={{fontSize:11,opacity:0.7}}>✕</span>
+          <span style={{width:34,height:34,borderRadius:10,background:"rgba(255,255,255,0.14)",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+            <Icon name={toast.icon==="✅"?"checkCircle":((NOTIF_META[toast.type]||{}).icon||"bell")} size={19}/>
+          </span>
+          <div style={{flex:1,fontSize:13.5,lineHeight:1.5,fontWeight:600}}>{stripEmoji(toast.text)}</div>
+          <Icon name="x" size={16} style={{opacity:0.6}}/>
           <style>{`@keyframes toastIn{from{transform:translateY(-24px);opacity:0}to{transform:translateY(0);opacity:1}}`}</style>
         </div>
       )}
-      {appReady && syncErr && (
-        <div role="alert" style={{position:"fixed",left:12,right:12,bottom:"max(12px, env(safe-area-inset-bottom))",zIndex:10001,
-          maxWidth:456,margin:"0 auto",background:"#B91C1C",color:"#fff",borderRadius:12,padding:"10px 14px",
-          fontSize:12,lineHeight:1.6,fontFamily:SANS,boxShadow:"0 6px 20px rgba(0,0,0,0.3)"}}>
-          ⚠️ 通信エラー：変更が保存されていない可能性があります。電波の良い場所でもう一度お試しください。
-        </div>
+      {appReady && sync.state !== "ok" && (
+        <SyncBanner state={sync.state} queued={sync.queued} isAdmin={!!user && user.role==="admin"}/>
       )}
       {appReady && notifGuide && user && (
         <NotifySetup user={user} email={myEmail||""} onSaveEmail={saveMyEmail} onClose={closeGuide}/>
@@ -598,10 +749,10 @@ function NotifOffBanner({ onOpen }) {
   if (!(notifSupported() || (isIOS() && !isStandalone()))) return null;
   return (
     <button onClick={onOpen}
-      style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8,width:"calc(100% - 32px)",margin:"10px 16px 0",
-        padding:"9px 12px",borderRadius:12,border:`1px solid ${C.amberLight}`,background:C.amberBg,color:C.amber,
-        fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>
-      🔕 通知がオフです — タップして設定
+      style={{display:"flex",alignItems:"center",gap:10,width:"calc(100% - 32px)",margin:"10px 16px 0",minHeight:44,
+        padding:"8px 14px",borderRadius:12,border:"none",background:C.amberBg,color:C.amber,textAlign:"left",
+        fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>
+      <Icon name="bell" size={18}/><span style={{flex:1}}>通知がオフです。オンにすると見逃しません</span><Icon name="right" size={16}/>
     </button>
   );
 }
@@ -623,12 +774,12 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
       setPerm(r);
       if (r === "granted") {
         await registerSW();
-        setTested(await showBrowserNotif("☕ Café Shift", "通知がオンになりました 🎉", "cafe-welcome-" + Date.now()));
+        setTested(await showBrowserNotif("Café Shift", "通知がオンになりました", "cafe-welcome-" + Date.now()));
       }
     } catch { setPerm(notifPermission()); }
   }
   async function sendTest() {
-    setTested(await showBrowserNotif("☕ Café Shift", "これはテスト通知です。この表示が見えれば設定OKです ✅", "cafe-test-" + Date.now()));
+    setTested(await showBrowserNotif("Café Shift", "テスト通知です。これが見えていれば設定完了です", "cafe-test-" + Date.now()));
   }
 
   const Step = ({ n, children }) => (
@@ -640,27 +791,36 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
   );
 
   return (
-    <div style={{position:"fixed",inset:0,background:"rgba(20,10,5,0.72)",zIndex:10002,display:"flex",
-      alignItems:"center",justifyContent:"center",padding:16,fontFamily:SANS}}>
-      <div style={{background:"#fff",borderRadius:24,width:"100%",maxWidth:420,maxHeight:"calc(100vh - 32px)",
-        overflowY:"auto",padding:"26px 22px 20px",boxShadow:"0 24px 80px rgba(0,0,0,0.45)"}}>
-        <div style={{textAlign:"center",marginBottom:14}}>
-          <div style={{fontSize:44,lineHeight:1}}>{perm==="granted" ? "✅" : "🔔"}</div>
-          <div style={{fontFamily:SERIF,fontSize:21,color:C.espresso,marginTop:8}}>
-            {perm==="granted" ? "通知はオンです" : "通知をオンにしましょう"}
-          </div>
-          <div style={{fontSize:12,color:C.g500,marginTop:6,lineHeight:1.7}}>
-            シフトの確定・代理のお願い・管理者からのメッセージが届いたとき、すぐ気づけます。
+    <div onClick={e=>{ if(e.target===e.currentTarget) onClose(false); }}
+      style={{position:"fixed",inset:0,background:"rgba(20,14,10,0.45)",zIndex:10002,display:"flex",
+      alignItems:"flex-end",justifyContent:"center",fontFamily:SANS}}>
+      <div role="dialog" aria-modal="true" aria-label="通知の設定"
+        style={{background:"#fff",borderRadius:"22px 22px 0 0",width:"100%",maxWidth:480,maxHeight:"90vh",
+        overflowY:"auto",padding:"10px 20px calc(env(safe-area-inset-bottom) + 18px)",animation:"sheetIn .22s ease-out"}}>
+        <style>{`@keyframes sheetIn{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}`}</style>
+        <div style={{width:36,height:4,borderRadius:2,background:C.g200,margin:"0 auto 18px"}}/>
+        <div style={{display:"flex",gap:14,alignItems:"flex-start",marginBottom:18}}>
+          <span style={{width:48,height:48,borderRadius:14,flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",
+            background:perm==="granted"?C.greenBg:C.paper}}>
+            <Icon name={perm==="granted"?"checkCircle":"bell"} size={26} color={perm==="granted"?C.green:C.espresso}/>
+          </span>
+          <div>
+            <div style={{fontSize:19,fontWeight:800,color:C.espresso}}>
+              {perm==="granted" ? "通知はオンです" : "通知をオンにしましょう"}
+            </div>
+            <div style={{fontSize:14,color:C.g500,marginTop:4,lineHeight:1.6}}>
+              シフトの確定、代理のお願い、メッセージが届いたらすぐ分かります。
+            </div>
           </div>
         </div>
 
         {/* iPhone: まずホーム画面に追加 */}
         {needsInstall && (
           <div style={{background:C.amberBg,border:`1px solid ${C.amberLight}`,borderRadius:14,padding:"14px 14px 6px",marginBottom:12}}>
-            <div style={{fontWeight:700,color:C.amber,fontSize:13,marginBottom:10}}>📱 iPhoneは先に「ホーム画面に追加」が必要です</div>
+            <div style={{fontWeight:700,color:C.amber,fontSize:13,marginBottom:10}}>iPhoneは先に「ホーム画面に追加」が必要です</div>
             <Step n="1">Safari の画面下の <b>共有ボタン（□に↑）</b> をタップ<br/><span style={{fontSize:11,color:C.g400}}>※LINEなどのアプリ内ブラウザでは追加できません。Safariで開き直してください</span></Step>
             <Step n="2"><b>「ホーム画面に追加」</b> → 右上の <b>「追加」</b></Step>
-            <Step n="3">ホーム画面に出来た <b>☕ アイコンから開き直す</b></Step>
+            <Step n="3">ホーム画面に追加された <b>Café Shift のアイコンから開き直す</b></Step>
             <Step n="4">もう一度ログインすると、この画面で <b>「通知をオンにする」</b> を押せます</Step>
             <div style={{fontSize:11,color:C.g400,margin:"2px 0 8px"}}>※ iOS 16.4 以上が必要です</div>
           </div>
@@ -671,15 +831,15 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
           <div style={{background:C.redBg,border:`1px solid ${C.redLight}`,borderRadius:12,padding:"12px 14px",
             fontSize:12,color:C.red,lineHeight:1.7,marginBottom:12}}>
             このブラウザは通知に対応していません。Chrome や Safari で開き直してください。
-            （画面右上の 🔔 と 🔄 の赤い数字では確認できます）
+            （画面右上のベルの数字で新着を確認できます）
           </div>
         )}
 
         {/* 許可前: 大きなボタン */}
         {!needsInstall && notifSupported() && perm==="default" && (
           <Btn variant="primary" full onClick={turnOn}
-            style={{justifyContent:"center",fontSize:16,padding:"16px",marginBottom:12}}>
-            🔔 通知をオンにする
+            style={{justifyContent:"center",fontSize:16,minHeight:52,marginBottom:12}}>
+            通知をオンにする
           </Btn>
         )}
 
@@ -687,9 +847,9 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
         {!needsInstall && perm==="granted" && (
           <div style={{marginBottom:12}}>
             <Btn variant="outline" full onClick={sendTest} style={{justifyContent:"center",fontSize:14,padding:"13px"}}>
-              📨 テスト通知を送ってみる
+              テスト通知を送る
             </Btn>
-            {tested===true  && <div style={{marginTop:8,fontSize:12,color:C.green,lineHeight:1.6}}>✅ 通知を送りました。画面の上やロック画面に出ていれば設定完了です。</div>}
+            {tested===true  && <div style={{marginTop:8,fontSize:12,color:C.green,lineHeight:1.6}}>通知を送りました。画面の上やロック画面に出ていれば設定完了です。</div>}
             {tested===false && <div style={{marginTop:8,fontSize:12,color:C.red,lineHeight:1.6}}>通知を表示できませんでした。端末の「設定 → 通知 → Café Shift（またはブラウザ）」で通知を許可してください。</div>}
           </div>
         )}
@@ -700,7 +860,7 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
             <div style={{fontWeight:700,color:C.red,fontSize:13,marginBottom:8}}>通知がブロックされています</div>
             {ios
               ? <Step n="1">iPhoneの <b>設定 → 通知 → Café Shift</b> を開き、<b>通知を許可</b> をオンにする</Step>
-              : <Step n="1">アドレスバー左の <b>🔒（設定）→ 権限 → 通知</b> を <b>許可</b> にする</Step>}
+              : <Step n="1">アドレスバー左の <b>鍵マーク（サイトの設定）→ 通知</b> を <b>許可</b> にする</Step>}
             <Step n="2">このアプリを開き直す</Step>
           </div>
         )}
@@ -708,7 +868,7 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
         {/* メール通知（EmailJS設定時のみ） */}
         {emailEnabled() && (
           <div style={{background:C.paper,borderRadius:14,padding:"12px 14px",marginBottom:12}}>
-            <div style={{fontWeight:700,color:C.espresso,fontSize:13,marginBottom:4}}>✉️ メールでも受け取る（任意）</div>
+            <div style={{fontWeight:700,color:C.espresso,fontSize:13,marginBottom:4}}>メールでも受け取る（任意）</div>
             <div style={{fontSize:11,color:C.g500,lineHeight:1.6,marginBottom:8}}>
               アプリを閉じていても、ロック画面にメール通知が届きます。
             </div>
@@ -719,22 +879,22 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
               <Btn variant="primary" onClick={()=>{ onSaveEmail(emailVal.trim()); setEmailSaved(true); }}
                 style={{padding:"10px 14px"}}>保存</Btn>
             </div>
-            {emailSaved && <div style={{marginTop:6,fontSize:12,color:C.green}}>✅ 保存しました{emailVal.trim()?"":"（メール通知はオフ）"}</div>}
+            {emailSaved && <div style={{marginTop:6,fontSize:12,color:C.green}}>保存しました{emailVal.trim()?"":"（メール通知はオフ）"}</div>}
           </div>
         )}
 
         <div style={{fontSize:11,color:C.g400,lineHeight:1.7,marginBottom:14}}>
-          ※ アプリを完全に閉じている間は届かないことがあります。その場合も、アプリを開けば
-          🔔 と 🔄 の赤い数字で新着が分かります。
+          アプリを完全に閉じている間は届かないことがあります。その場合も、アプリを開けば右上のベルの数字で新着が分かります。
         </div>
 
         <div style={{display:"flex",gap:8}}>
           <button onClick={()=>onClose(true)}
-            style={{flex:1,padding:"12px 6px",borderRadius:12,border:`1px solid ${C.latte}`,background:"#fff",
-              color:C.g500,fontSize:12,cursor:"pointer",fontFamily:SANS}}>今日はもう表示しない</button>
+            style={{flex:1,minHeight:48,padding:"0 6px",borderRadius:12,border:"none",background:C.g100,
+              color:C.g600,fontSize:14,fontWeight:600,cursor:"pointer",fontFamily:SANS}}>今日は表示しない</button>
           <button onClick={()=>onClose(false)}
-            style={{flex:1,padding:"12px 6px",borderRadius:12,border:"none",
-              background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,color:"#fff",fontSize:13,fontWeight:700,
+            style={{flex:1,minHeight:48,padding:"0 6px",borderRadius:12,border:"none",
+              background:perm==="granted"?C.espresso:"#fff",color:perm==="granted"?"#fff":C.espresso,fontSize:14,fontWeight:700,
+              boxShadow:perm==="granted"?"none":`inset 0 0 0 1px ${C.g300}`,
               cursor:"pointer",fontFamily:SANS}}>{perm==="granted" ? "閉じる" : "あとで"}</button>
         </div>
       </div>
@@ -801,11 +961,19 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
   }
   function currentVal() { return target==="newPin1"?newPin1:target==="newPin2"?newPin2:pin; }
 
-  function attemptLogin(p) {
-    const expected = isAdmin ? "0000" : chosen?.pin;
-    if (p===expected) {
-      if (isAdmin) onLogin({id:0,name:"管理者",role:"admin"});
-      else onLogin({...chosen,role:"staff"});
+  async function attemptLogin(p) {
+    if (isAdmin) {
+      if (p === "0000") onLogin({id:0,name:"管理者",role:"admin"});
+      else { setErr("PINが違います"); setPin(""); }
+      return;
+    }
+    const stored = chosen?.pin;
+    if (await checkSecret(p, stored)) {
+      const ra = chosen?.recoveryAnswer;
+      const migrate = {};
+      if (!isHashed(stored)) migrate.pin = p;
+      if (ra && !isHashed(ra)) migrate.answer = ra;
+      onLogin({...chosen, role:"staff", ...(Object.keys(migrate).length ? {__migrate:migrate} : {})});
     } else { setErr("PINが違います"); setPin(""); }
   }
 
@@ -835,10 +1003,10 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
 
   // ── Recovery ──
   function startRecovery() { setStep("recovery"); setRecAns(""); setErr(""); setUnlockReqSent(false); }
-  function submitRecovery() {
+  async function submitRecovery() {
     const ans = recAns.trim();
-    const expected = (chosen?.recoveryAnswer||"").trim();
-    if (ans===expected) { setStep("recoverNew"); setNewPin1(""); setNewPin2(""); setErr(""); setTarget("newPin1"); }
+    const stored = chosen?.recoveryAnswer||"";
+    if (await checkSecret(ans, isHashed(stored) ? stored : stored.trim())) { setStep("recoverNew"); setNewPin1(""); setNewPin2(""); setErr(""); setTarget("newPin1"); }
     else { setErr("答えが違います"); }
   }
   function submitRecoverNew() {
@@ -853,74 +1021,89 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
 
   // Shared PIN dots + numpad
   const pinDots = (val) => (
-    <div style={{display:"flex",justifyContent:"center",gap:14,margin:"14px 0 6px"}}>
+    <div role="status" aria-label={`${val.length}桁入力済み`} style={{display:"flex",justifyContent:"center",gap:18,margin:"22px 0 10px"}}>
       {[0,1,2,3].map(i=>(
-        <div key={i} style={{width:16,height:16,borderRadius:"50%",
-          background:val.length>i?C.espresso:C.g200,transition:"background 0.15s"}}/>
+        <div key={i} style={{width:14,height:14,borderRadius:"50%",boxSizing:"border-box",
+          border:`2px solid ${err?C.red:val.length>i?C.espresso:C.g300}`,
+          background:val.length>i?(err?C.red:C.espresso):"transparent",transition:"all 0.15s"}}/>
       ))}
     </div>
   );
   const numpad = (
-    <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:8,marginTop:6}}>
+    <div style={{display:"grid",gridTemplateColumns:"repeat(3,1fr)",gap:12,margin:"14px auto 0",maxWidth:300}}>
       {["1","2","3","4","5","6","7","8","9","","0","⌫"].map((d,i)=>(
-        <button key={i} onClick={()=>d==="⌫"?tapBack():d!==""?tapDigit(d):null}
-          style={{padding:"15px",borderRadius:12,border:`1px solid ${C.latte}`,
-            background:d===""?"transparent":d==="⌫"?C.paper:"#fff",
-            fontSize:20,fontWeight:600,cursor:d===""?"default":"pointer",
-            color:d==="⌫"?C.g500:C.espresso,fontFamily:SANS,
-            visibility:d===""?"hidden":"visible"}}>{d}</button>
+        d==="" ? <span key={i}/> :
+        <button key={i} onClick={()=>d==="⌫"?tapBack():tapDigit(d)} aria-label={d==="⌫"?"1文字消す":d}
+          style={{height:64,borderRadius:18,border:"none",
+            background:d==="⌫"?"transparent":C.g100,
+            fontSize:26,fontWeight:500,cursor:"pointer",
+            color:C.espresso,fontFamily:SANS,display:"flex",alignItems:"center",justifyContent:"center",
+            fontVariantNumeric:"tabular-nums"}}>
+          {d==="⌫" ? <Icon name="left" size={24} color={C.g600}/> : d}
+        </button>
       ))}
     </div>
   );
 
+  const rowBtn = { display:"flex",alignItems:"center",gap:12,width:"100%",minHeight:60,padding:"10px 14px",
+    border:"none",background:"#fff",cursor:"pointer",fontFamily:SANS,color:C.espresso,fontSize:16,fontWeight:600,textAlign:"left" };
   return (
-    <div style={{position:"fixed",inset:0,
-      background:`linear-gradient(155deg,${C.espresso} 0%,${C.mocha} 55%,#3D200E 100%)`,
-      display:"flex",alignItems:"center",justifyContent:"center",
-      padding:"16px",fontFamily:SANS,overflowY:"auto"}}>
-      <div style={{position:"fixed",top:-60,right:-60,width:280,height:280,borderRadius:"50%",border:"1px solid rgba(201,150,90,0.12)",pointerEvents:"none"}}/>
-      <div style={{position:"fixed",bottom:-80,left:-80,width:320,height:320,borderRadius:"50%",border:"1px solid rgba(201,150,90,0.08)",pointerEvents:"none"}}/>
-
-      <div style={{background:"rgba(250,246,241,0.97)",borderRadius:24,padding:"28px 24px",
-        width:"100%",maxWidth:400,boxShadow:"0 32px 80px rgba(0,0,0,0.45)",
-        maxHeight:"calc(100vh - 32px)",overflowY:"auto",position:"relative",zIndex:1}}>
+    <div style={{position:"fixed",inset:0,background:step==="select"?C.cream:"#fff",fontFamily:SANS,overflowY:"auto",
+      WebkitOverflowScrolling:"touch"}}>
+      <div style={{width:"100%",maxWidth:420,margin:"0 auto",minHeight:"100%",boxSizing:"border-box",display:"flex",flexDirection:"column",
+        padding:"calc(env(safe-area-inset-top) + 20px) 20px calc(env(safe-area-inset-bottom) + 20px)"}}>
+      <div style={{flex:1}}>
 
         {/* ── SELECT ── */}
         {step==="select" && (<>
-          <div style={{textAlign:"center",marginBottom:24}}>
-            <div style={{fontSize:46,lineHeight:1}}>☕</div>
-            <h1 style={{fontFamily:SERIF,fontSize:27,fontWeight:400,color:C.espresso,margin:"8px 0 4px",letterSpacing:2}}>Café Shift</h1>
-            <p style={{color:C.g400,fontSize:13,margin:0}}>シフト管理アプリ</p>
+          <div style={{display:"flex",alignItems:"center",gap:12,margin:"18px 4px 28px"}}>
+            <div style={{width:48,height:48,borderRadius:14,background:C.espresso,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+              <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V9z"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16"/><path d="M8 3c0 1.2 1 1.4 1 2.6M12 3c0 1.2 1 1.4 1 2.6"/>
+              </svg>
+            </div>
+            <div>
+              <div style={{fontFamily:BRAND,fontSize:26,fontWeight:600,color:C.espresso,letterSpacing:0.2,lineHeight:1.1}}>Café Shift</div>
+              <div style={{fontSize:13,color:C.g500,marginTop:3}}>シフトの提出・確認・連絡をひとつに</div>
+            </div>
           </div>
-          <Btn variant="primary" full onClick={pickAdmin} style={{marginBottom:16,justifyContent:"center"}}>🔑 管理者としてログイン</Btn>
-          <Divider label="スタッフ"/>
-          <div style={{display:"flex",flexDirection:"column",gap:8,marginTop:12}}>
+
+          <div style={{fontSize:22,fontWeight:800,color:C.espresso,margin:"0 4px 4px"}}>ログイン</div>
+          <div style={{fontSize:14,color:C.g500,margin:"0 4px 14px"}}>自分の名前を選んでください</div>
+          <div style={{background:"#fff",borderRadius:16,border:`1px solid ${C.g200}`,overflow:"hidden"}}>
+            {staff.length===0 && <div style={{padding:"18px 16px",fontSize:14,color:C.g500}}>まだスタッフが登録されていません。下の「はじめて使う」から登録できます。</div>}
             {staff.map((s,i)=>(
               <button key={s.id} onClick={()=>pickStaff(s)}
-                style={{display:"flex",alignItems:"center",gap:12,padding:"11px 16px",borderRadius:12,
-                  border:`1px solid ${C.latte}`,background:C.cream,cursor:"pointer",fontFamily:SANS,color:C.espresso,fontSize:14,fontWeight:500}}>
-                <Avatar name={s.name} idx={i} size={32}/>
+                style={{...rowBtn,borderTop:i?`1px solid ${C.g100}`:"none"}}>
+                <Avatar name={s.name} idx={i} size={38}/>
                 <span style={{flex:1}}>{s.name}</span>
-                {!s.pin && <span style={{fontSize:10,color:C.amber,fontFamily:SANS}}>初回設定</span>}
+                {!s.pin && <span style={{fontSize:12,fontWeight:700,color:C.amber,background:C.amberBg,borderRadius:999,padding:"3px 9px"}}>初回設定</span>}
+                <Icon name="right" size={18} color={C.g300}/>
               </button>
             ))}
-            {/* 新規登録 */}
-            <button onClick={()=>{ setChosen(null); setNewPin1(""); setNewPin2(""); setSetupA(""); setSetupQ(SECRET_QUESTIONS[0]); setErr(""); setTarget("newName"); setStep("register"); }}
-              style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8,padding:"11px 16px",
-                borderRadius:12,border:`2px dashed ${C.caramel}`,background:"transparent",
-                cursor:"pointer",fontFamily:SANS,color:C.caramel,fontSize:14,fontWeight:600}}>
-              ＋ 新規登録
-            </button>
           </div>
+          <button onClick={()=>{ setChosen(null); setNewPin1(""); setNewPin2(""); setSetupA(""); setSetupQ(SECRET_QUESTIONS[0]); setErr(""); setTarget("newName"); setStep("register"); }}
+            style={{...rowBtn,marginTop:12,borderRadius:16,border:`1px solid ${C.g200}`,fontWeight:600,color:C.espresso}}>
+            <span style={{width:38,height:38,borderRadius:"50%",background:C.g100,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+              <Icon name="plus" size={20} color={C.mocha}/></span>
+            <span style={{flex:1}}>はじめて使う（新規登録）</span>
+            <Icon name="right" size={18} color={C.g300}/>
+          </button>
+
+          <button onClick={pickAdmin}
+            style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8,width:"100%",marginTop:28,minHeight:48,
+              border:"none",background:"none",color:C.g600,fontSize:15,fontWeight:600,cursor:"pointer",fontFamily:SANS}}>
+            <Icon name="lock" size={17}/> 管理者としてログイン
+          </button>
         </>)}
 
         {/* ── FIRST-TIME SETUP ── */}
         {step==="setup" && (<>
-          <button onClick={goSelect} style={backBtn}>← 戻る</button>
+          <button onClick={goSelect} style={backBtn}><Icon name="left" size={18}/> 戻る</button>
           <div style={{textAlign:"center",marginBottom:16}}>
             {chosen
               ? <Avatar name={chosen.name} idx={staff.findIndex(s=>s.id===chosen.id)} size={52}/>
-              : <div style={{fontSize:48,lineHeight:1}}>🔐</div>}
+              : null}
             <div style={{fontFamily:SERIF,fontSize:19,color:C.espresso,marginTop:8}}>
               {chosen ? chosen.name : [regFamily,regGiven].filter(Boolean).join(" ")}
             </div>
@@ -950,9 +1133,9 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
             </div>
             {pinDots(newPin2)}
             {newPin2.length===4 && newPin2!==newPin1
-              ? <ErrMsg>PINが一致しません ✕</ErrMsg>
+              ? <ErrMsg>PINが一致しません</ErrMsg>
               : newPin2.length===4 && newPin2===newPin1
-                ? <div style={{textAlign:"center",color:C.green,fontSize:13,fontFamily:SANS,margin:"4px 0"}}>✓ 一致しています</div>
+                ? <div style={{textAlign:"center",color:C.green,fontSize:13,fontFamily:SANS,margin:"4px 0",fontWeight:600}}>一致しています</div>
                 : err ? <ErrMsg>{err}</ErrMsg> : null
             }
             {numpad}
@@ -960,13 +1143,13 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
               <button onClick={()=>{setTarget("newPin1");setNewPin1("");setNewPin2("");setErr("");}}
                 style={{flex:1,padding:"12px",border:`1px solid ${C.latte}`,borderRadius:11,
                   background:"#fff",color:C.g500,fontSize:13,cursor:"pointer",fontFamily:SANS}}>
-                ← 入力し直す
+                入力し直す
               </button>
               <Btn variant="primary" onClick={()=>{
                 if(newPin2.length<4){setErr("4桁入力してください");return;}
                 if(newPin1!==newPin2){setErr("PINが一致しません");setNewPin2("");return;}
                 setTarget("setupQ");setErr("");
-              }} style={{flex:2,justifyContent:"center"}}>確定 →</Btn>
+              }} style={{flex:2,justifyContent:"center"}}>次へ</Btn>
             </div>
           </>)}
 
@@ -997,10 +1180,9 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
 
         {/* ── NEW USER REGISTRATION ── */}
         {step==="register" && (<>
-          <button onClick={goSelect} style={backBtn}>← 戻る</button>
+          <button onClick={goSelect} style={backBtn}><Icon name="left" size={18}/> 戻る</button>
           <div style={{textAlign:"center",marginBottom:16}}>
-            <div style={{fontSize:36,lineHeight:1,marginBottom:8}}>👋</div>
-            <div style={{fontFamily:SERIF,fontSize:20,color:C.espresso,marginBottom:4}}>はじめまして！</div>
+            <div style={{fontSize:22,fontWeight:800,color:C.espresso,marginBottom:4}}>はじめまして</div>
             <div style={{color:C.g400,fontSize:13}}>お名前を入力してください</div>
           </div>
           <div style={{display:"flex",gap:8,marginBottom:10}}>
@@ -1028,36 +1210,39 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
           <Btn variant="primary" full onClick={handleRegNameNext}
             disabled={!regFamily.trim()&&!regGiven.trim()}
             style={{justifyContent:"center",marginTop:4}}>
-            次へ →
+            次へ
           </Btn>
         </>)}
 
         {/* ── PIN ENTRY ── */}
         {step==="pin" && (<>
-          <button onClick={goSelect} style={backBtn}>← 戻る</button>
-          <div style={{textAlign:"center",marginBottom:4}}>
-            {!isAdmin&&chosen&&<Avatar name={chosen.name} idx={staff.findIndex(s=>s.id===chosen.id)} size={50}/>}
-            <div style={{fontFamily:SERIF,fontSize:20,color:C.espresso,marginTop:isAdmin?0:8,marginBottom:4}}>{isAdmin?"管理者":chosen?.name}</div>
-            <div style={{color:C.g400,fontSize:13}}>PINを入力してください</div>
+          <button onClick={goSelect} style={backBtn}><Icon name="left" size={18}/> 戻る</button>
+          <div style={{textAlign:"center",marginTop:12}}>
+            <div style={{display:"flex",justifyContent:"center"}}>
+              {!isAdmin&&chosen
+                ? <Avatar name={chosen.name} idx={staff.findIndex(s=>s.id===chosen.id)} size={64}/>
+                : <span style={{width:64,height:64,borderRadius:"50%",background:C.espresso,display:"flex",alignItems:"center",justifyContent:"center"}}><Icon name="lock" size={28} color="#fff"/></span>}
+            </div>
+            <div style={{fontSize:21,fontWeight:800,color:C.espresso,marginTop:12}}>{isAdmin?"管理者":chosen?.name}</div>
+            <div style={{color:C.g500,fontSize:14,marginTop:4}}>4桁のPINを入力</div>
           </div>
           {pinDots(pin)}
           {err && <ErrMsg>{err}</ErrMsg>}
           {numpad}
           {!isAdmin && (<>
-            <button onClick={startChange} style={{width:"100%",marginTop:14,padding:"9px",border:"none",background:"none",
-              color:C.caramel,fontSize:13,cursor:"pointer",fontFamily:SANS,textDecoration:"underline"}}>
-              PINを変更する
-            </button>
-            <button onClick={startRecovery} style={{width:"100%",marginTop:2,padding:"6px",border:"none",background:"none",
-              color:C.g400,fontSize:12,cursor:"pointer",fontFamily:SANS,textDecoration:"underline"}}>
-              PINを忘れた場合
-            </button>
+            <div style={{display:"flex",justifyContent:"center",gap:8,marginTop:18}}>
+              <button onClick={startRecovery} style={{minHeight:44,padding:"0 14px",border:"none",background:"none",
+                color:C.mocha,fontSize:14,fontWeight:600,cursor:"pointer",fontFamily:SANS}}>PINを忘れた</button>
+              <span style={{width:1,background:C.g200,margin:"12px 0"}}/>
+              <button onClick={startChange} style={{minHeight:44,padding:"0 14px",border:"none",background:"none",
+                color:C.mocha,fontSize:14,fontWeight:600,cursor:"pointer",fontFamily:SANS}}>PINを変更</button>
+            </div>
           </>)}
         </>)}
 
         {/* ── PIN CHANGE ── */}
         {step==="change" && (<>
-          <button onClick={()=>{setStep("pin");setTarget("pin");setPin("");setErr("");}} style={backBtn}>← 戻る</button>
+          <button onClick={()=>{setStep("pin");setTarget("pin");setPin("");setErr("");}} style={backBtn}><Icon name="left" size={18}/> 戻る</button>
           <div style={{textAlign:"center",marginBottom:8}}>
             <div style={{fontFamily:SERIF,fontSize:18,color:C.espresso}}>PINを変更</div>
             <div style={{color:C.g400,fontSize:13}}>{chosen?.name}</div>
@@ -1073,9 +1258,9 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
             <div style={{textAlign:"center",fontSize:13,color:C.g500,fontFamily:SANS,marginTop:10}}>もう一度入力して確認</div>
             {pinDots(newPin2)}
             {newPin2.length===4 && newPin2!==newPin1
-              ? <ErrMsg>PINが一致しません ✕</ErrMsg>
+              ? <ErrMsg>PINが一致しません</ErrMsg>
               : newPin2.length===4 && newPin2===newPin1
-                ? <div style={{textAlign:"center",color:C.green,fontSize:13,fontFamily:SANS,margin:"4px 0"}}>✓ 一致しています</div>
+                ? <div style={{textAlign:"center",color:C.green,fontSize:13,fontFamily:SANS,margin:"4px 0",fontWeight:600}}>一致しています</div>
                 : err?<ErrMsg>{err}</ErrMsg>:null
             }
             {numpad}
@@ -1083,7 +1268,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
               <button onClick={()=>{setTarget("newPin1");setNewPin1("");setNewPin2("");setErr("");}}
                 style={{flex:1,padding:"12px",border:`1px solid ${C.latte}`,borderRadius:11,
                   background:"#fff",color:C.g500,fontSize:13,cursor:"pointer",fontFamily:SANS}}>
-                ← 入力し直す
+                入力し直す
               </button>
               <Btn variant="primary" onClick={submitChange} style={{flex:2,justifyContent:"center"}}>変更を確定</Btn>
             </div>
@@ -1092,7 +1277,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
 
         {/* ── RECOVERY ── */}
         {step==="recovery" && (<>
-          <button onClick={()=>{setStep("pin");setTarget("pin");setErr("");}} style={backBtn}>← 戻る</button>
+          <button onClick={()=>{setStep("pin");setTarget("pin");setErr("");}} style={backBtn}><Icon name="left" size={18}/> 戻る</button>
           <div style={{textAlign:"center",marginBottom:16}}>
             <div style={{fontFamily:SERIF,fontSize:18,color:C.espresso,marginBottom:4}}>PIN リカバリー</div>
             <div style={{fontSize:13,color:C.g500,fontFamily:SANS}}>秘密の質問に答えてください</div>
@@ -1119,7 +1304,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
               </button>
               :<div style={{marginTop:8,background:C.greenBg,borderRadius:10,padding:"10px 14px",
                 fontSize:12,color:C.green,textAlign:"center",fontFamily:SANS}}>
-                ✅ 管理者に解除依頼を送信しました
+                管理者に解除依頼を送信しました
               </div>
             }
           </>) : (
@@ -1145,9 +1330,9 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
             <div style={{textAlign:"center",fontSize:13,color:C.g500,fontFamily:SANS,marginTop:10}}>もう一度入力して確認</div>
             {pinDots(newPin2)}
             {newPin2.length===4 && newPin2!==newPin1
-              ? <ErrMsg>PINが一致しません ✕</ErrMsg>
+              ? <ErrMsg>PINが一致しません</ErrMsg>
               : newPin2.length===4 && newPin2===newPin1
-                ? <div style={{textAlign:"center",color:C.green,fontSize:13,fontFamily:SANS,margin:"4px 0"}}>✓ 一致しています</div>
+                ? <div style={{textAlign:"center",color:C.green,fontSize:13,fontFamily:SANS,margin:"4px 0",fontWeight:600}}>一致しています</div>
                 : err?<ErrMsg>{err}</ErrMsg>:null
             }
             {numpad}
@@ -1155,129 +1340,78 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
               <button onClick={()=>{setTarget("newPin1");setNewPin1("");setNewPin2("");setErr("");}}
                 style={{flex:1,padding:"12px",border:`1px solid ${C.latte}`,borderRadius:11,
                   background:"#fff",color:C.g500,fontSize:13,cursor:"pointer",fontFamily:SANS}}>
-                ← 入力し直す
+                入力し直す
               </button>
               <Btn variant="primary" onClick={submitRecoverNew} style={{flex:2,justifyContent:"center"}}>保存して完了</Btn>
             </div>
           </>)}
         </>)}
 
-      {/* ── テストモード切替（全ステップ共通・常時表示） ── */}
-      <div style={{marginTop:16,paddingTop:14,borderTop:`1px solid ${C.latte}`}}>
-        <button onClick={()=>setTestMode(!testMode)}
-          style={{width:"100%",padding:"11px",borderRadius:10,cursor:"pointer",fontFamily:SANS,
-            fontSize:13,fontWeight:700,
-            border:`2px solid ${testMode?"#F97316":"#D1D5DB"}`,
-            background:testMode?"#FFF7ED":"transparent",
-            color:testMode?"#F97316":"#9CA3AF",
-            display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>
-          🧪 テストモード
-          <span style={{fontSize:11,padding:"2px 8px",borderRadius:10,
-            background:testMode?"#F97316":"#E5E7EB",
-            color:testMode?"#fff":"#6B7280",fontWeight:700}}>
-            {testMode?"ON":"OFF"}
-          </span>
-        </button>
-        {testMode&&(
-          <div style={{marginTop:8,padding:"8px 12px",borderRadius:8,background:"#FFF7ED",
-            border:"1px solid #FED7AA",fontSize:12,color:"#9A3412",fontFamily:SANS,textAlign:"center"}}>
-            ⚠️ テストモード中 — 本番データに影響しません
-          </div>
-        )}
       </div>
-
+      {/* ── テストモード切替 ── */}
+      {(step==="select" || testMode) && (
+        <div style={{marginTop:24,display:"flex",flexDirection:"column",alignItems:"center",gap:8}}>
+          {testMode && (
+            <div style={{padding:"8px 12px",borderRadius:10,background:C.amberBg,fontSize:13,color:C.amber,fontWeight:600,textAlign:"center"}}>
+              テストモード中：本番のデータには影響しません
+            </div>
+          )}
+          <button onClick={()=>setTestMode(!testMode)} aria-pressed={testMode}
+            style={{display:"flex",alignItems:"center",gap:10,padding:"8px 12px",border:"none",background:"none",cursor:"pointer",
+              fontFamily:SANS,fontSize:13,color:C.g500}}>
+            <Icon name="flask" size={16}/> テストモード
+            <span style={{width:38,height:22,borderRadius:999,background:testMode?C.amber:C.g300,position:"relative",transition:"background .2s"}}>
+              <span style={{position:"absolute",top:2,left:testMode?18:2,width:18,height:18,borderRadius:"50%",background:"#fff",
+                boxShadow:"0 1px 2px rgba(0,0,0,.2)",transition:"left .2s"}}/>
+            </span>
+          </button>
+        </div>
+      )}
       </div>
     </div>
   );
 }
 
-/* ═══════════════════════════════════════════════
-   SETUP DONE — shown once after first-time PIN setup
-═══════════════════════════════════════════════ */
 function SetupDoneScreen({ user, summary, onOk }) {
   const [confirmed, setConfirmed] = useState(false);
-
   return (
-    <div style={{position:"fixed",inset:0,
-      background:`linear-gradient(155deg,${C.espresso} 0%,${C.mocha} 55%,#3D200E 100%)`,
-      display:"flex",alignItems:"center",justifyContent:"center",
-      padding:"16px",fontFamily:SANS}}>
-      <div style={{background:"rgba(250,246,241,0.97)",borderRadius:24,padding:"32px 24px",
-        width:"100%",maxWidth:400,boxShadow:"0 32px 80px rgba(0,0,0,0.45)"}}>
+    <div style={{position:"fixed",inset:0,background:"#fff",fontFamily:SANS,overflowY:"auto"}}>
+      <div style={{maxWidth:420,margin:"0 auto",padding:"calc(env(safe-area-inset-top) + 32px) 20px calc(env(safe-area-inset-bottom) + 24px)"}}>
+        <span style={{width:56,height:56,borderRadius:16,background:C.greenBg,display:"flex",alignItems:"center",justifyContent:"center"}}>
+          <Icon name="checkCircle" size={30} color={C.green}/></span>
+        <h2 style={{fontSize:24,fontWeight:800,color:C.espresso,margin:"16px 0 6px"}}>登録が完了しました</h2>
+        <p style={{color:C.g500,fontSize:15,margin:"0 0 22px",lineHeight:1.6}}>{user?.name} さんのPINと秘密の質問です。忘れたときに必要になるので控えておいてください。</p>
 
-        {/* Header */}
-        <div style={{textAlign:"center",marginBottom:24}}>
-          <div style={{fontSize:44,lineHeight:1}}>✅</div>
-          <h2 style={{fontFamily:SERIF,fontSize:22,fontWeight:400,color:C.espresso,
-            margin:"12px 0 4px"}}>設定が完了しました</h2>
-          <p style={{color:C.g400,fontSize:13,margin:0}}>{user?.name} さん、以下の内容を保管してください</p>
-        </div>
-
-        {/* PIN card */}
-        <div style={{background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
-          borderRadius:16,padding:"18px 20px",marginBottom:12}}>
-          <div style={{fontSize:11,color:"rgba(255,255,255,0.6)",fontFamily:SANS,marginBottom:6}}>
-            🔐 あなたのPINコード
+        <div style={{border:`1px solid ${C.g200}`,borderRadius:16,overflow:"hidden",marginBottom:16}}>
+          <div style={{padding:"16px 18px"}}>
+            <div style={{fontSize:13,color:C.g500,marginBottom:10}}>PIN</div>
+            <div style={{display:"flex",gap:10}}>
+              {(summary?.pin||"").split("").map((d,i)=>(
+                <div key={i} style={{width:48,height:56,borderRadius:12,background:C.g100,display:"flex",alignItems:"center",
+                  justifyContent:"center",fontSize:28,fontWeight:700,color:C.espresso,fontVariantNumeric:"tabular-nums"}}>{d}</div>
+              ))}
+            </div>
           </div>
-          <div style={{display:"flex",justifyContent:"center",gap:12,margin:"4px 0 8px"}}>
-            {(summary?.pin||"").split("").map((d,i)=>(
-              <div key={i} style={{width:44,height:52,borderRadius:10,
-                background:"rgba(255,255,255,0.15)",
-                display:"flex",alignItems:"center",justifyContent:"center",
-                fontFamily:SERIF,fontSize:26,fontWeight:400,color:"#fff"}}>
-                {d}
-              </div>
-            ))}
-          </div>
-          <div style={{fontSize:11,color:"rgba(255,255,255,0.5)",textAlign:"center",fontFamily:SANS}}>
-            ※ 他の人には絶対に教えないでください
+          <div style={{padding:"16px 18px",borderTop:`1px solid ${C.g100}`}}>
+            <div style={{fontSize:13,color:C.g500,marginBottom:6}}>秘密の質問</div>
+            <div style={{fontSize:15,fontWeight:600,color:C.espresso}}>{summary?.question}</div>
+            <div style={{fontSize:13,color:C.g500,margin:"12px 0 4px"}}>答え</div>
+            <div style={{fontSize:18,fontWeight:700,color:C.espresso}}>{summary?.answer}</div>
           </div>
         </div>
 
-        {/* Secret Q&A card */}
-        <div style={{background:C.paper,borderRadius:14,padding:"16px 18px",marginBottom:20,
-          border:`1px solid ${C.latte}`}}>
-          <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:8}}>🔑 秘密の質問と答え</div>
-          <div style={{fontWeight:600,fontSize:14,color:C.espresso,fontFamily:SANS,marginBottom:6}}>
-            Q. {summary?.question}
-          </div>
-          <div style={{display:"flex",alignItems:"center",gap:8}}>
-            <span style={{fontSize:12,color:C.g500,fontFamily:SANS}}>A.</span>
-            <span style={{fontWeight:700,fontSize:16,color:C.mocha,fontFamily:SANS,
-              letterSpacing:1,borderBottom:`2px dashed ${C.caramel}`,paddingBottom:2}}>
-              {summary?.answer}
-            </span>
-          </div>
-          <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginTop:8}}>
-            ※ PINを忘れた際にこの答えで本人確認します
-          </div>
+        <div style={{display:"flex",gap:10,background:C.amberBg,borderRadius:12,padding:"12px 14px",marginBottom:22,
+          fontSize:13,color:C.amber,lineHeight:1.6}}>
+          <Icon name="alert" size={18} style={{flexShrink:0,marginTop:1}}/>
+          <span>この画面は一度しか表示されません。スクリーンショットかメモで控えてください。PINは他の人に教えないでください。</span>
         </div>
 
-        {/* Warning */}
-        <div style={{background:C.amberBg,borderRadius:10,padding:"10px 14px",marginBottom:20,
-          border:`1px solid ${C.amberLight}`,fontSize:12,color:C.amber,fontFamily:SANS,lineHeight:1.6}}>
-          ⚠️ この画面は<b>初回のみ</b>表示されます。<br/>
-          スクリーンショットを撮るか、メモに控えてください。
-        </div>
-
-        {/* Confirm checkbox */}
-        <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:16,cursor:"pointer"}}
-          onClick={()=>setConfirmed(v=>!v)}>
-          <div style={{width:22,height:22,borderRadius:6,border:`2px solid ${confirmed?C.green:C.g300}`,
-            background:confirmed?C.green:"#fff",display:"flex",alignItems:"center",justifyContent:"center",
-            flexShrink:0,transition:"all 0.15s"}}>
-            {confirmed&&<span style={{color:"#fff",fontSize:14,lineHeight:1}}>✓</span>}
-          </div>
-          <span style={{fontSize:13,color:C.g600,fontFamily:SANS}}>内容を確認し、保管しました</span>
-        </div>
-
-        <button onClick={onOk} disabled={!confirmed}
-          style={{width:"100%",padding:"15px",borderRadius:13,border:"none",
-            background:confirmed?`linear-gradient(135deg,${C.espresso},${C.mocha})`:`${C.g200}`,
-            color:confirmed?"#fff":C.g400,fontSize:15,fontWeight:700,cursor:confirmed?"pointer":"not-allowed",
-            fontFamily:SANS,transition:"all 0.2s"}}>
-          OK、アプリを使い始める →
-        </button>
+        <label style={{display:"flex",alignItems:"center",gap:12,minHeight:48,cursor:"pointer",marginBottom:12}}>
+          <input type="checkbox" checked={confirmed} onChange={e=>setConfirmed(e.target.checked)}
+            style={{width:22,height:22,accentColor:C.espresso,margin:0}}/>
+          <span style={{fontSize:15,color:C.espresso}}>控えました</span>
+        </label>
+        <Btn variant="primary" full onClick={onOk} disabled={!confirmed} style={{minHeight:52,fontSize:16}}>はじめる</Btn>
       </div>
     </div>
   );
@@ -1286,64 +1420,68 @@ function SetupDoneScreen({ user, summary, onOk }) {
 /* ═══════════════════════════════════════════════
    CHOOSE ACTION  (after staff login)
 ═══════════════════════════════════════════════ */
-function ChooseAction({ user, onShift, onLogout, testMode }) {
-  const si = INIT_STAFF.findIndex(s => s.id === user.id); // approximate index for color
-
+function ChooseAction({ user, onShift, onLogout, testMode, ctx }) {
+  // 直近の確定シフト（今日以降）
+  const todayStr = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`; })();
+  const upcoming = [];
+  Object.values((ctx && ctx.confirmed) || {}).forEach(mo => Object.entries(mo || {}).forEach(([ds, v]) => {
+    if (ds < todayStr) return;
+    ["day","night"].forEach(sess => asArr(v && v[sess]).forEach(e => {
+      if (String(e.staffId) === String(user.id)) upcoming.push({ ds, sess, e });
+    }));
+  }));
+  upcoming.sort((a,b)=> a.ds.localeCompare(b.ds) || (a.sess==="day"?-1:1));
+  const next = upcoming[0];
+  const wd = ds => jpW(new Date(ds+"T00:00:00").getDay());
+  const tile = { display:"flex",alignItems:"center",gap:14,width:"100%",minHeight:76,padding:"14px 16px",borderRadius:18,
+    border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",textDecoration:"none",color:C.espresso,fontFamily:SANS,
+    textAlign:"left",boxSizing:"border-box" };
+  const ic = (name, bg, col) => <span style={{width:46,height:46,borderRadius:14,background:bg,flexShrink:0,display:"flex",
+    alignItems:"center",justifyContent:"center"}}><Icon name={name} size={24} color={col}/></span>;
   return (
-    <div style={{position:"fixed",inset:0,
-      background:`linear-gradient(155deg,${C.espresso} 0%,${C.mocha} 55%,#3D200E 100%)`,
-      display:"flex",alignItems:"center",justifyContent:"center",padding:"16px",fontFamily:SANS}}>
-      <div style={{background:"rgba(250,246,241,0.97)",borderRadius:24,padding:"32px 24px",
-        width:"100%",maxWidth:400,boxShadow:"0 32px 80px rgba(0,0,0,0.45)",
-        maxHeight:"calc(100vh - 32px)",overflowY:"auto"}}>
-        {testMode && (
-          <div style={{background:"#FFF7ED",borderRadius:10,padding:"8px 12px",marginBottom:16,
-            border:"1px solid #F97316",textAlign:"center",fontSize:12,color:"#F97316",fontFamily:SANS,fontWeight:700}}>
-            🧪 テストモード中 — 本番データに影響しません
+    <div style={{position:"fixed",inset:0,background:C.cream,fontFamily:SANS,overflowY:"auto"}}>
+      <div style={{maxWidth:420,margin:"0 auto",padding:"calc(env(safe-area-inset-top) + 20px) 20px calc(env(safe-area-inset-bottom) + 24px)"}}>
+        {testMode && <div style={{background:C.amberBg,color:C.amber,borderRadius:10,padding:"8px 12px",fontSize:13,fontWeight:600,marginBottom:14}}>テストモード中：本番のデータには影響しません</div>}
+        <div style={{display:"flex",alignItems:"center",gap:12,margin:"8px 0 22px"}}>
+          <Avatar name={user.name} idx={(ctx?.staff||[]).findIndex(s=>String(s.id)===String(user.id))} size={44}/>
+          <div style={{flex:1}}>
+            <div style={{fontSize:13,color:C.g500}}>おつかれさまです</div>
+            <div style={{fontSize:21,fontWeight:800}}>{user.name} さん</div>
           </div>
-        )}
-        <div style={{textAlign:"center",marginBottom:28}}>
-          <div style={{fontSize:44,lineHeight:1}}>☕</div>
-          <div style={{fontFamily:SERIF,fontSize:22,color:C.espresso,marginTop:10}}>{user.name}</div>
-          <div style={{color:C.g400,fontSize:13,marginTop:4}}>どちらへ進みますか？</div>
         </div>
 
-        {/* 打刻 */}
-        <a href={TIMECLOCK_URL} target="_blank" rel="noopener noreferrer"
-          style={{display:"flex",alignItems:"center",gap:14,padding:"18px 20px",borderRadius:16,
-            background:`linear-gradient(135deg,${C.night},${C.nightSoft})`,
-            color:"#fff",textDecoration:"none",marginBottom:14,
-            boxShadow:"0 4px 18px rgba(26,31,58,0.35)"}}>
-          <span style={{fontSize:32}}>⏱️</span>
-          <div>
-            <div style={{fontWeight:700,fontSize:17,fontFamily:SANS}}>打刻する</div>
-            <div style={{fontSize:12,color:"rgba(255,255,255,0.65)",fontFamily:SANS,marginTop:2}}>
-              MoneyForward 勤怠へ移動
+        <div style={{background:C.espresso,color:"#fff",borderRadius:18,padding:"16px 18px",marginBottom:14}}>
+          <div style={{fontSize:13,opacity:0.7}}>次のシフト</div>
+          {next ? (<>
+            <div style={{fontSize:22,fontWeight:800,marginTop:4,fontVariantNumeric:"tabular-nums"}}>
+              {parseInt(next.ds.slice(5,7))}月{parseInt(next.ds.slice(8))}日（{wd(next.ds)}）{next.ds===todayStr && <span style={{fontSize:13,fontWeight:700,background:"rgba(255,255,255,0.18)",borderRadius:999,padding:"2px 8px",marginLeft:6,verticalAlign:"middle"}}>今日</span>}
             </div>
-          </div>
-          <span style={{marginLeft:"auto",fontSize:20,color:"rgba(255,255,255,0.5)"}}>→</span>
-        </a>
+            <div style={{fontSize:15,marginTop:2,opacity:0.9}}>{next.sess==="night"?"夜の部 ":""}{shiftLabel(next.e)}</div>
+          </>) : <div style={{fontSize:15,marginTop:6,opacity:0.9}}>確定したシフトはまだありません</div>}
+        </div>
 
-        {/* シフト提出 */}
-        <button onClick={onShift}
-          style={{display:"flex",alignItems:"center",gap:14,padding:"18px 20px",borderRadius:16,
-            background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
-            border:"none",color:"#fff",width:"100%",cursor:"pointer",
-            boxShadow:"0 4px 18px rgba(44,24,16,0.35)"}}>
-          <span style={{fontSize:32}}>📅</span>
-          <div style={{textAlign:"left"}}>
-            <div style={{fontWeight:700,fontSize:17,fontFamily:SANS}}>シフト提出・確認</div>
-            <div style={{fontSize:12,color:"rgba(255,255,255,0.65)",fontFamily:SANS,marginTop:2}}>
-              希望シフトの提出・確定シフト確認
+        <div style={{display:"flex",flexDirection:"column",gap:10}}>
+          <a href={TIMECLOCK_URL} target="_blank" rel="noopener noreferrer" style={tile}>
+            {ic("timer", C.blueBg, C.blue)}
+            <div style={{flex:1}}>
+              <div style={{fontWeight:700,fontSize:17}}>打刻する</div>
+              <div style={{fontSize:13,color:C.g500,marginTop:2}}>勤怠システムを開きます</div>
             </div>
-          </div>
-          <span style={{marginLeft:"auto",fontSize:20,color:"rgba(255,255,255,0.5)"}}>→</span>
-        </button>
+            <Icon name="external" size={18} color={C.g400}/>
+          </a>
+          <button onClick={onShift} style={tile}>
+            {ic("calendar", C.paper, C.espresso)}
+            <div style={{flex:1}}>
+              <div style={{fontWeight:700,fontSize:17}}>シフト</div>
+              <div style={{fontSize:13,color:C.g500,marginTop:2}}>希望の提出・確定シフト・交代・チャット</div>
+            </div>
+            <Icon name="right" size={18} color={C.g400}/>
+          </button>
+        </div>
 
-        <button onClick={onLogout} style={{width:"100%",marginTop:16,padding:"10px",
-          border:`1px solid ${C.latte}`,borderRadius:12,background:"transparent",
-          color:C.g500,fontSize:13,cursor:"pointer",fontFamily:SANS}}>
-          ログアウト
+        <button onClick={onLogout} style={{display:"flex",alignItems:"center",justifyContent:"center",gap:8,width:"100%",marginTop:24,minHeight:48,
+          border:"none",background:"none",color:C.g500,fontSize:15,fontWeight:600,cursor:"pointer",fontFamily:SANS}}>
+          <Icon name="logout" size={17}/> ログアウト
         </button>
       </div>
     </div>
@@ -1354,7 +1492,7 @@ function ChooseAction({ user, onShift, onLogout, testMode }) {
    STAFF APP
 ═══════════════════════════════════════════════ */
 function StaffApp({ user, ctx }) {
-  const [tab, setTab] = useState("calendar");
+  const [tab, setTab] = useRememberedTab("staff", "calendar", ["calendar","confirmed","request","chat"]);
   const [acceptConfirm,  setAcceptConfirm]  = useState(null); // 代理承認確認
   const [declineConfirm, setDeclineConfirm] = useState(null); // 不可確認
   const { messages, setMessages, helpReqs, monthKey, logout, extReqs, subReqs } = ctx;
@@ -1371,53 +1509,32 @@ function StaffApp({ user, ctx }) {
     if (tab === "chat") setMessages(prev => prev.map(m => m.to===user.id ? {...m,read:true} : m));
   }, [tab]);
 
+  const TAB_TITLES = { calendar:"シフト希望", confirmed:"確定シフト", request:"交代・申請", chat:"チャット" };
   return (
     <>
     <div style={pageStyle}>
-      <div style={topBarStyle}>
-        <div style={{display:"flex",alignItems:"center",gap:10}}>
-          <Avatar name={user.name} idx={si} size={34}/>
-          <span style={{fontFamily:SERIF,fontSize:16,color:C.espresso}}>{user.name}</span>
-        </div>
-        <div style={{display:"flex",gap:6,alignItems:"center"}}>
-          {[["calendar","📅"],["confirmed","📋"],["request","🔄"],["chat","💬"]].map(([t,ic]) => (
-            <button key={t} onClick={()=>setTab(t)} style={{
-              ...pillStyle, background:tab===t?`${C.caramel}20`:"transparent",
-              border:`1px solid ${tab===t?C.caramel:C.latte}`,
-              color:tab===t?C.mocha:C.g500, fontWeight:tab===t?700:400, position:"relative",
-            }}>
-              {ic}
-              {t==="chat"&&unread>0&&(
-                <span style={{position:"absolute",top:-4,right:-4,minWidth:14,height:14,
-                  background:C.red,color:"#fff",borderRadius:8,fontSize:8,fontWeight:700,
-                  display:"flex",alignItems:"center",justifyContent:"center",padding:"0 3px",
-                  fontFamily:SANS}}>{unread}</span>
-              )}
-              {t==="request"&&reqBadge>0&&(
-                <span style={{position:"absolute",top:-4,right:-4,minWidth:14,height:14,
-                  background:"#EF4444",color:"#fff",borderRadius:8,fontSize:8,fontWeight:700,
-                  display:"flex",alignItems:"center",justifyContent:"center",padding:"0 3px",
-                  fontFamily:SANS}}>{reqBadge}</span>
-              )}
-            </button>
-          ))}
+      {ctx.testMode && <TestModeStrip/>}
+      <AppHeader
+        title={TAB_TITLES[tab]}
+        sub={user.name}
+        left={<Avatar name={user.name} idx={si} size={34}/>}
+        right={<>
           <NotifBell myId={user.id} notifs={ctx.notifs} setNotifs={ctx.setNotifs} onNavigate={setTab} onSettings={ctx.openNotifGuide}/>
-          <button onClick={logout} style={ghostBtn}>退出</button>
-        </div>
-      </div>
+          <AccountMenu onLogout={logout} onNotif={ctx.openNotifGuide} testMode={ctx.testMode} setTestMode={ctx.setTestMode}/>
+        </>}/>
 
       <NotifOffBanner onOpen={ctx.openNotifGuide}/>
       {myHelps.length>0 && tab!=="chat" && (
-        <div style={{margin:"12px 16px 0",padding:"12px 16px",borderRadius:12,
-          background:"#FFF7ED",border:"1px solid #FED7AA",display:"flex",alignItems:"center",gap:10}}>
-          <span style={{fontSize:20}}>🆘</span>
+        <button onClick={()=>setTab("chat")}
+          style={{display:"flex",alignItems:"center",gap:12,width:"calc(100% - 32px)",margin:"12px 16px 0",padding:"12px 14px",borderRadius:14,
+            background:C.redBg,border:`1px solid ${C.redLight}`,cursor:"pointer",textAlign:"left",fontFamily:SANS,color:C.red}}>
+          <Icon name="sos" size={22}/>
           <div style={{flex:1}}>
-            <div style={{fontWeight:700,color:"#C2410C",fontSize:13,fontFamily:SANS}}>ヘルプ依頼あり</div>
-            <div style={{fontSize:12,color:"#9A3412",fontFamily:SANS}}>{myHelps.length}件</div>
+            <div style={{fontWeight:700,fontSize:14}}>管理者からヘルプ依頼が{myHelps.length}件あります</div>
+            <div style={{fontSize:12,opacity:0.85,marginTop:1}}>チャットで確認する</div>
           </div>
-          <Btn variant="outline" onClick={()=>setTab("chat")}
-            style={{fontSize:12,padding:"5px 12px",borderColor:"#FDBA74",color:"#C2410C"}}>確認</Btn>
-        </div>
+          <Icon name="right" size={18}/>
+        </button>
       )}
 
       {tab==="calendar"  && <StaffCalendar user={user} ctx={ctx}/>}
@@ -1425,6 +1542,12 @@ function StaffApp({ user, ctx }) {
       {tab==="request"   && <StaffRequestView user={user} ctx={ctx} acceptConfirm={acceptConfirm} setAcceptConfirm={setAcceptConfirm} declineConfirm={declineConfirm} setDeclineConfirm={setDeclineConfirm}/>}
       {tab==="chat"      && <StaffChat user={user} ctx={ctx}/>}
     </div>
+    <TabBar active={tab} onChange={setTab} tabs={[
+      {k:"calendar",  icon:"calendar",    label:"シフト希望"},
+      {k:"confirmed", icon:"checkCircle", label:"確定シフト"},
+      {k:"request",   icon:"swap",        label:"交代・申請", badge:reqBadge},
+      {k:"chat",      icon:"chat",        label:"チャット",   badge:unread},
+    ]}/>
 
     {/* ── 代理承認確認モーダル (StaffApp最上位でrender) ── */}
     {acceptConfirm && (
@@ -1466,7 +1589,7 @@ function StaffApp({ user, ctx }) {
         display:"flex",alignItems:"center",justifyContent:"center",padding:24}}>
         <div style={{background:"#fff",borderRadius:24,padding:"28px 24px",width:"100%",maxWidth:400,
           boxShadow:"0 24px 80px rgba(0,0,0,0.4)",textAlign:"center"}}>
-          <div style={{fontSize:44,lineHeight:1,marginBottom:10}}>🤔</div>
+          <div style={{width:64,height:64,borderRadius:20,background:C.paper,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px"}}><Icon name="alert" size={30} color={C.amber}/></div>
           <div style={{fontFamily:SERIF,fontSize:20,color:C.espresso,marginBottom:8}}>
             本当に不可にしますか？
           </div>
@@ -1499,7 +1622,7 @@ function StaffApp({ user, ctx }) {
               setDeclineConfirm(null);
             }}
               style={{flex:2,padding:"13px",borderRadius:12,border:"none",
-                background:`linear-gradient(135deg,${C.red},#EF4444)`,
+                background:`${C.red}`,
                 color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>
               不可にする
             </button>
@@ -1586,7 +1709,7 @@ function StaffCalendar({ user, ctx }) {
     const entries = {};
     Object.entries(draft).forEach(([k,v]) => { entries[k] = {...v,_submitted:true,_submittedAt:new Date().toISOString()}; });
     setShifts(prev => ({...prev,[monthKey]:{...prev[monthKey],[String(user.id)]:entries}}));
-    setSel(null); alert("✅ シフトを提出しました！");
+    setSel(null); alert("シフトを提出しました！");
   }
   function resetSubmit() {
     setShifts(prev => {
@@ -1617,42 +1740,42 @@ function StaffCalendar({ user, ctx }) {
           border:`1px solid ${pastDeadline?(hasExtension?C.amberLight:C.redLight):C.greenLight}`,
           color:pastDeadline?(hasExtension?C.amber:C.red):C.green}}>
           {pastDeadline
-            ? hasExtension ? "⚠️ 期限延長が許可されています" : "🔒 提出期限（"+fmtDs(deadline)+"）を過ぎています"
-            : "📅 提出期限："+fmtDs(deadline)}
+            ? hasExtension ? "期限延長が許可されています" : "提出期限（"+fmtDs(deadline)+"）を過ぎています"
+            : "提出期限："+fmtDs(deadline)}
         </div>
       )}
 
       {/* ステータスバナー：提出前/提出済み/確定済み */}
       {!submitted && (
         <div style={{margin:"0 16px 12px",padding:"10px 14px",borderRadius:12,
-          background:"#F8F9FA",border:`1px solid ${C.latte}`,
-          display:"flex",alignItems:"center",gap:8}}>
-          <span style={{fontSize:16}}>📋</span>
+          background:"#fff",border:`1px solid ${C.g200}`,
+          display:"flex",alignItems:"center",gap:10}}>
+          <Icon name="inbox" size={18} color={C.g400}/>
           <span style={{flex:1,color:C.g500,fontSize:13,fontFamily:SANS}}>シフト希望を入力して提出してください</span>
         </div>
       )}
       {submitted && !hasConfirmed && (
         <div style={{margin:"0 16px 12px",padding:"11px 16px",borderRadius:12,
-          background:C.amberBg,border:`1px solid ${C.amberLight}`,
-          display:"flex",alignItems:"center",gap:8}}>
-          <span style={{fontSize:18}}>⏳</span>
+          background:C.amberBg,
+          display:"flex",alignItems:"center",gap:10}}>
+          <Icon name="clock" size={20} color={C.amber}/>
           <div style={{flex:1}}>
             <div style={{color:C.amber,fontWeight:700,fontSize:13,fontFamily:SANS}}>提出済み（確定待ち）</div>
             <div style={{color:C.amber,fontSize:11,fontFamily:SANS,marginTop:1}}>管理者がシフトを確定するまでお待ちください</div>
           </div>
           {(!pastDeadline || hasExtension) && (
             <Btn variant="outline" onClick={resetSubmit}
-              style={{fontSize:11,padding:"4px 10px",borderColor:C.amber,color:C.amber}}>
-              ✏️ 修正
+              style={{fontSize:13,minHeight:36,padding:"0 14px",borderColor:C.amber,color:C.amber,background:"#fff"}}>
+              修正
             </Btn>
           )}
         </div>
       )}
       {hasConfirmed && (
         <div style={{margin:"0 16px 12px",padding:"11px 16px",borderRadius:12,
-          background:C.greenBg,border:`1px solid ${C.greenLight}`,
-          display:"flex",alignItems:"center",gap:8}}>
-          <span style={{fontSize:18}}>✅</span>
+          background:C.greenBg,
+          display:"flex",alignItems:"center",gap:10}}>
+          <Icon name="checkCircle" size={20} color={C.green}/>
           <div style={{flex:1}}>
             <div style={{color:C.green,fontWeight:700,fontSize:13,fontFamily:SANS}}>確定済み（{confirmedDayCount}日）</div>
             <div style={{color:C.green,fontSize:11,fontFamily:SANS,marginTop:1}}>
@@ -1661,8 +1784,8 @@ function StaffCalendar({ user, ctx }) {
           </div>
           {(!pastDeadline || hasExtension) && submitted && (
             <Btn variant="outline" onClick={resetSubmit}
-              style={{fontSize:11,padding:"4px 10px",borderColor:C.green,color:C.green}}>
-              ✏️ 修正
+              style={{fontSize:13,minHeight:36,padding:"0 14px",borderColor:C.green,color:C.green,background:"#fff"}}>
+              修正
             </Btn>
           )}
         </div>
@@ -1711,12 +1834,12 @@ function StaffCalendar({ user, ctx }) {
                   <button onClick={()=>!locked&&toggleSession(dateStr,"night")} style={{
                     width:"100%",borderRadius:6,padding:"3px 0",
                     display:"flex",alignItems:"center",justifyContent:"center",gap:2,
-                    background:cv.night?`linear-gradient(135deg,${C.night}CC,${C.nightSoft}CC)`:"rgba(91,110,225,0.06)",
+                    background:cv.night?`${C.night}`:"rgba(91,110,225,0.06)",
                     border:isSelN?`2px solid ${C.nightAcc}`:cv.night?`1.5px solid ${C.nightAcc}60`:"1px dashed #C4C9E8",
                     cursor:locked?"not-allowed":"pointer",fontFamily:SANS,
                     color:cv.night?"#A5B4FC":"#94A3B8",
                   }}>
-                    <span style={{fontSize:8}}>🌙</span>
+                    <Icon name="moon" size={14} color={C.nightAcc}/>
                     <span style={{fontSize:8,fontWeight:cv.night?700:400}}>
                       {cv.night ? (isSentinel(cv.night.start)?cv.night.start:cv.night.start) : "夜"}
                     </span>
@@ -1735,7 +1858,7 @@ function StaffCalendar({ user, ctx }) {
 
       {/* Draft list */}
       <div style={{padding:"0 16px"}}>
-        <SectionLabel>📋 希望日一覧（{Object.keys(draft).length}日）</SectionLabel>
+        <SectionLabel>希望日一覧（{Object.keys(draft).length}日）</SectionLabel>
         {Object.entries(draft).sort(([a],[b])=>a.localeCompare(b)).map(([k,v]) => (
           <DraftDayCard key={k} dateStr={k} v={v}
             onRemove={((!submitted||(!pastDeadline||hasExtension))&&canSubmit)?()=>removeDate(k):null}
@@ -1762,9 +1885,9 @@ function TimePickerPanel({ sel, entry, times, onUpdate }) {
   return (
     <div style={{margin:"0 16px 14px",borderRadius:16,overflow:"hidden",
       boxShadow:"0 4px 20px rgba(44,24,16,0.12)"}}>
-      <div style={{background:isNight?`linear-gradient(135deg,${C.night},${C.nightSoft})`:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
+      <div style={{background:isNight?`${C.night}`:`${C.espresso}`,
         padding:"13px 18px",display:"flex",alignItems:"center",gap:10}}>
-        <span style={{fontSize:20}}>{isNight?"🌙":"☀️"}</span>
+        <Icon name={isNight?"moon":"sun"} size={22} color={isNight? C.nightAcc:C.amber}/>
         <div>
           <div style={{color:"rgba(255,255,255,0.65)",fontSize:11,fontFamily:SANS}}>{isNight?"夜の部":"昼の部"}</div>
           <div style={{color:"#fff",fontFamily:SERIF,fontSize:17}}>
@@ -1812,148 +1935,175 @@ function TimePickerPanel({ sel, entry, times, onUpdate }) {
 /* ─── Draft Day Card ─── */
 function DraftDayCard({ dateStr, v, onRemove, onSelectSess, selectedSess }) {
   const dow = new Date(dateStr).getDay();
+  const dcol = dow===0?C.red:dow===6?C.nightAcc:C.espresso;
   return (
-    <div style={{borderRadius:14,overflow:"hidden",marginBottom:10,
-      boxShadow:"0 2px 10px rgba(44,24,16,0.07)",border:`1px solid ${C.latte}`}}>
-      <div style={{background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
-        padding:"9px 14px",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-        <div style={{display:"flex",alignItems:"center",gap:8}}>
-          <span style={{fontFamily:SERIF,fontSize:16,color:"#fff"}}>{fmtDs(dateStr)}</span>
-          <span style={{fontSize:11,color:"rgba(255,255,255,0.55)",fontFamily:SANS}}>（{jpW(dow)}）</span>
-        </div>
-        {onRemove && (
-          <button onClick={onRemove} style={{background:"rgba(255,255,255,0.15)",border:"none",
-            borderRadius:6,color:"rgba(255,255,255,0.7)",fontSize:11,padding:"3px 8px",
-            cursor:"pointer",fontFamily:SANS}}>削除</button>
-        )}
+    <div style={{display:"flex",background:"#fff",borderRadius:14,border:`1px solid ${C.g200}`,marginBottom:8,overflow:"hidden"}}>
+      <div style={{width:64,flexShrink:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",
+        borderRight:`1px solid ${C.g100}`,padding:"10px 0",fontFamily:SANS}}>
+        <div style={{fontSize:11,color:C.g500}}>{parseInt(dateStr.slice(5,7))}月</div>
+        <div style={{fontSize:22,fontWeight:800,color:dcol,lineHeight:1.1,fontVariantNumeric:"tabular-nums"}}>{parseInt(dateStr.slice(8))}</div>
+        <div style={{fontSize:11,color:dcol}}>{jpW(dow)}</div>
       </div>
-      <div style={{background:"#fff"}}>
+      <div style={{flex:1,minWidth:0}}>
         {["day","night"].filter(s=>v[s]).map((s,i) => {
           const e = v[s];
-          const tc = timeColor(e.start||"");
           const isSel = selectedSess === s;
           return (
             <div key={s} onClick={() => onSelectSess?.(s)}
-              style={{padding:"11px 14px",display:"flex",alignItems:"center",gap:10,
-                background:isSel?(s==="night"?`${C.nightAcc}10`:`${C.caramel}10`):"#fff",
-                borderTop:i>0?"1px solid #F3EDE3":"none",cursor:onSelectSess?"pointer":"default"}}>
-              <span style={{fontSize:17}}>{s==="night"?"🌙":"☀️"}</span>
-              <div style={{flex:1}}>
-                <div style={{fontSize:10,color:C.g400,fontFamily:SANS}}>{s==="night"?"夜の部":"昼の部"}</div>
-                <div style={{display:"flex",alignItems:"center",gap:6,marginTop:2}}>
-                  {isSentinel(e.start) ? (
-                    // OP or CL as start: show badge + end time if different
-                    <>
-                      <span style={{fontSize:11,fontWeight:700,borderRadius:6,padding:"2px 8px",
-                        background:s==="night"?"#1A1F3A":tc.bg,color:s==="night"?"#A5B4FC":tc.color,
-                        border:`1px solid ${tc.color}60`,fontFamily:SANS}}>{e.start}</span>
-                      {e.end && e.end !== e.start && (
-                        <span style={{fontWeight:500,color:C.g500,fontSize:12,fontFamily:SANS}}>
-                          〜 {e.end}
-                        </span>
-                      )}
-                    </>
-                  ) : (
-                    <span style={{fontWeight:600,color:C.espresso,fontSize:13,fontFamily:SANS}}>
-                      {e.start} 〜 {e.end}
-                    </span>
-                  )}
-                </div>
+              style={{minHeight:52,padding:"8px 12px",display:"flex",alignItems:"center",gap:10,
+                background:isSel?C.paper:"#fff",
+                borderTop:i>0?`1px solid ${C.g100}`:"none",cursor:onSelectSess?"pointer":"default"}}>
+              <Icon name={s==="night"?"moon":"sun"} size={18} color={s==="night"? C.nightAcc:C.amber}/>
+              <div style={{flex:1,minWidth:0}}>
+                <div style={{fontSize:12,color:C.g500,fontFamily:SANS}}>{s==="night"?"夜の部":"昼の部"}</div>
+                <div style={{fontWeight:700,color:C.espresso,fontSize:16,fontFamily:SANS,fontVariantNumeric:"tabular-nums"}}>{shiftLabel(e)}</div>
               </div>
-              {isSel && <span style={{fontSize:11,color:s==="night"?C.nightAcc:C.caramel,fontFamily:SANS}}>編集中</span>}
+              {isSel && <span style={{fontSize:12,fontWeight:700,color:C.mocha,fontFamily:SANS}}>編集中</span>}
             </div>
           );
         })}
       </div>
+      {onRemove && (
+        <button onClick={onRemove} aria-label={`${fmtDs(dateStr)}の希望を削除`}
+          style={{width:48,flexShrink:0,border:"none",borderLeft:`1px solid ${C.g100}`,background:"#fff",color:C.g400,cursor:"pointer",
+            display:"flex",alignItems:"center",justifyContent:"center"}}><Icon name="trash" size={18}/></button>
+      )}
     </div>
   );
 }
 
 /* ─── Staff Chat ─── */
 function StaffChat({ user, ctx }) {
-  const { messages, setMessages } = ctx;
+  const { messages, setMessages, setNotifs } = ctx;
   const [input, setInput] = useState("");
-  const ref = useRef(null);
   function send() {
-    if (!input.trim()) return;
-    setMessages(prev => [...prev, {id:Date.now(),from:user.id,to:0,text:input.trim(),ts:nowTime(),read:false}]);
-    ctx.pushNotif(0,"chat",`💬 ${user.name}：${input.trim().slice(0,28)}${input.trim().length>28?"…":""}`);
-    setInput(""); setTimeout(() => ref.current?.scrollTo(0,99999), 50);
+    const text = input.trim();
+    if (!text) return;
+    const id = Date.now();
+    setInput("");   // 先に入力欄を空にする
+    setMessages(prev => [...prev, {id,from:user.id,to:0,text,ts:nowTime(),read:false}]);
+    ctx.pushNotif(0,"chat",`${user.name}：${text.slice(0,40)}${text.length>40?"…":""}`,{msgId:id});
   }
-  function cancel(id) { setMessages(prev => prev.map(m => m.id===id ? {...m,cancelled:true} : m)); }
-  return <ChatPane myId={user.id} toId={0} toName="管理者"
-    messages={messages} chatRef={ref} input={input} setInput={setInput} onSend={send} onCancel={cancel}/>;
+  function cancel(id) {
+    setMessages(prev => prev.map(m => m.id===id ? {...m,cancelled:true,text:""} : m));   // 本文も消す
+    setNotifs(prev => prev.filter(n => n.msgId !== id));                                // 相手の通知からも消す
+  }
+  return <ChatPane myId={user.id} toId={0} toName="管理者" messages={messages}
+    input={input} setInput={setInput} onSend={send} onCancel={cancel}/>;
 }
 
 /* ═══════════════════════════════════════════════
    ADMIN APP
 ═══════════════════════════════════════════════ */
 function AdminApp({ ctx }) {
-  const [tab, setTab] = useState("overview");
-  const { messages, monthKey } = ctx;
-  const unread = messages.filter(m => m.to===0 && !m.read && !m.cancelled).length;
-
-  const TABS = [
-    {k:"overview",  ic:"📊", label:"提出状況"},
-    {k:"build",     ic:"🔧", label:"シフト作成"},
-    {k:"confirmed", ic:"📋", label:"確定シフト"},
-
-    {k:"night",     ic:"🌙", label:"夜の部"},
-    {k:"deadline",  ic:"⏰", label:"期限・延長"},
-    {k:"settings",  ic:"⚙️", label:"設定"},
-    {k:"chat",      ic:"💬", label:unread>0?`Chat(${unread})`:"Chat"},
-  ];
-
-  const { testMode, setTestMode } = ctx;
+  const [tab, setTab] = useRememberedTab("admin", "home", ["home","build","confirmed","chat","more"]);
+  const [sub, setSub] = useState(null);   // 「その他」から開いた画面
+  const { messages } = ctx;
+  const unread = messages.filter(m => String(m.to)==="0" && !m.read && !m.cancelled).length;
+  // 管理者の対応待ち（欠勤申請・変更申請・延長依頼への返答）
+  const todo = (ctx.absences||[]).filter(a=>a.status==="pending").length
+             + (ctx.changeReqs||[]).filter(r=>r.status==="pending").length
+             + (ctx.extReqs||[]).filter(e=>["accepted","countered","rejected"].includes(e.status)).length;
+  const go = (k) => { setSub(null); setTab(k); };
+  // 通知からの移動先（旧タブ名にも対応）
+  const nav = (k) => {
+    const m = { overview:"home", requests:"home", request:"home", night:"more:night", deadline:"more:deadline", settings:"more:settings" };
+    const d = m[k] || k;
+    if (d.startsWith("more:")) { setTab("more"); setSub(d.slice(5)); } else go(d);
+  };
+  const SUBS = {
+    night:    { title:"夜の部の営業日", icon:"moon",     desc:"夜の部を開く日を選ぶ" },
+    deadline: { title:"提出期限・延長",   icon:"clock",    desc:"今月の締め切りと、遅れた人への延長許可" },
+    settings: { title:"スタッフ・設定",   icon:"users",    desc:"スタッフの追加・削除、PIN解除、データ管理" },
+  };
+  const TITLES = { home:"ホーム", build:"シフト作成", confirmed:"確定シフト", chat:"チャット", more: sub ? SUBS[sub].title : "その他" };
 
   return (
+    <>
     <div style={pageStyle}>
-      {/* テストモードバナー */}
-      {testMode && (
-        <div style={{background:"#F97316",padding:"8px 16px",
-          display:"flex",alignItems:"center",justifyContent:"space-between",
-          position:"sticky",top:0,zIndex:20}}>
-          <span style={{color:"#fff",fontWeight:700,fontSize:13,fontFamily:SANS}}>
-            🧪 テストモード中 — 本番データに影響しません
-          </span>
-          <button onClick={()=>setTestMode(false)}
-            style={{color:"#fff",background:"rgba(255,255,255,0.25)",border:"none",
-              borderRadius:8,padding:"4px 10px",fontSize:12,cursor:"pointer",fontFamily:SANS,fontWeight:700}}>
-            終了
-          </button>
-        </div>
-      )}
-      <div style={topBarStyle}>
-        <span style={{fontFamily:SERIF,fontSize:17,color:C.espresso}}>☕ 管理者</span>
-        <div style={{display:"flex",gap:6,alignItems:"center"}}>
-          <NotifBell myId={0} notifs={ctx.notifs} setNotifs={ctx.setNotifs} onNavigate={setTab} isAdmin onSettings={ctx.openNotifGuide}/>
-          <button onClick={ctx.logout} style={ghostBtn}>退出</button>
-        </div>
-      </div>
+      {ctx.testMode && <TestModeStrip/>}
+      <AppHeader
+        title={TITLES[tab]}
+        sub="管理者"
+        left={tab==="more" && sub
+          ? <button aria-label="戻る" onClick={()=>setSub(null)} style={{width:34,height:40,border:"none",background:"none",padding:0,color:C.espresso,cursor:"pointer",display:"flex",alignItems:"center"}}><Icon name="left" size={22}/></button>
+          : <span style={{width:34,height:34,borderRadius:10,background:C.espresso,color:"#fff",display:"flex",alignItems:"center",justifyContent:"center",fontFamily:BRAND,fontSize:16,fontWeight:700}}>C</span>}
+        right={<>
+          <NotifBell myId={0} notifs={ctx.notifs} setNotifs={ctx.setNotifs} onNavigate={nav} isAdmin onSettings={ctx.openNotifGuide}/>
+          <AccountMenu onLogout={ctx.logout} onNotif={ctx.openNotifGuide} testMode={ctx.testMode} setTestMode={ctx.setTestMode}/>
+        </>}/>
       <NotifOffBanner onOpen={ctx.openNotifGuide}/>
-      <div style={{display:"flex",background:"#fff",borderBottom:`1px solid ${C.latte}`,
-        position:"sticky",top:52,zIndex:8,overflowX:"auto"}}>
-        {TABS.map(t => (
-          <button key={t.k} onClick={()=>setTab(t.k)} style={{
-            flex:"0 0 auto",padding:"11px 12px",border:"none",background:"none",
-            fontFamily:SANS,fontSize:11,cursor:"pointer",whiteSpace:"nowrap",
-            color:tab===t.k?C.espresso:C.g400,fontWeight:tab===t.k?700:400,
-            borderBottom:`2px solid ${tab===t.k?C.caramel:"transparent"}`,
-          }}>
-            {t.ic} {t.label}
-          </button>
-        ))}
-      </div>
 
-      {tab==="overview"  && <AdminOverview ctx={ctx}/>}
+      {tab==="home" && <>
+        {todo>0 && <AdminRequestsView ctx={ctx} embedded/>}
+        <AdminOverview ctx={ctx}/>
+      </>}
       {tab==="build"     && <ShiftBuilder ctx={ctx}/>}
       {tab==="confirmed" && <ConfirmedView ctx={ctx} staffView={false}/>}
-
-      {tab==="night"     && <NightSettings ctx={ctx}/>}
-      {tab==="deadline"  && <DeadlineSettings ctx={ctx}/>}
-      {tab==="settings"  && <AdminSettings ctx={ctx}/>}
       {tab==="chat"      && <AdminChat ctx={ctx}/>}
+      {tab==="more" && !sub && (
+        <div style={{padding:"16px"}}>
+          <div style={cardSt}>
+            {Object.entries(SUBS).map(([k,v],i)=>(
+              <button key={k} onClick={()=>setSub(k)}
+                style={{display:"flex",alignItems:"center",gap:14,width:"100%",padding:"15px 16px",border:"none",
+                  borderTop:i?`1px solid ${C.g100}`:"none",background:"#fff",cursor:"pointer",textAlign:"left",fontFamily:SANS,color:C.espresso}}>
+                <span style={{width:38,height:38,borderRadius:11,background:C.paper,display:"flex",alignItems:"center",justifyContent:"center"}}><Icon name={v.icon} size={20}/></span>
+                <span style={{flex:1}}>
+                  <span style={{display:"block",fontSize:15,fontWeight:700}}>{v.title}</span>
+                  <span style={{display:"block",fontSize:12,color:C.g500,marginTop:2}}>{v.desc}</span>
+                </span>
+                <Icon name="right" size={18} color={C.g400}/>
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      {tab==="more" && sub==="night"    && <NightSettings ctx={ctx}/>}
+      {tab==="more" && sub==="deadline" && <DeadlineSettings ctx={ctx}/>}
+      {tab==="more" && sub==="settings" && <AdminSettings ctx={ctx}/>}
     </div>
+    <TabBar active={tab} onChange={go} tabs={[
+      {k:"home",      icon:"home",        label:"ホーム",   badge:todo},
+      {k:"build",     icon:"table",       label:"シフト作成"},
+      {k:"confirmed", icon:"checkCircle", label:"確定シフト"},
+      {k:"chat",      icon:"chat",        label:"チャット", badge:unread},
+      {k:"more",      icon:"menu",        label:"その他"},
+    ]}/>
+    </>
+  );
+}
+
+/* テストモード中であることを常に示す帯 */
+function TestModeStrip() {
+  return (
+    <div style={{background:"#C2570C",color:"#fff",fontFamily:SANS,fontSize:12,fontWeight:700,textAlign:"center",
+      padding:"calc(6px + env(safe-area-inset-top)) 12px 6px",display:"flex",alignItems:"center",justifyContent:"center",gap:6}}>
+      <Icon name="flask" size={15}/> テストモード中：本番のデータには影響しません
+    </div>
+  );
+}
+
+/* ヘッダー右の「…」メニュー */
+function AccountMenu({ onLogout, onNotif, testMode, setTestMode }) {
+  const [open, setOpen] = useState(false);
+  const row = {display:"flex",alignItems:"center",gap:12,width:"100%",padding:"14px 4px",border:"none",background:"none",
+    cursor:"pointer",fontFamily:SANS,fontSize:15,color:C.espresso,textAlign:"left",borderBottom:`1px solid ${C.g100}`};
+  return (
+    <>
+      <HeaderIconBtn icon="more" label="メニュー" onClick={()=>setOpen(true)}/>
+      <Sheet open={open} onClose={()=>setOpen(false)} title="メニュー">
+        <a href={TIMECLOCK_URL} target="_blank" rel="noopener noreferrer" style={{...row,textDecoration:"none"}}>
+          <Icon name="timer"/><span style={{flex:1}}>打刻する（MoneyForward勤怠）</span><Icon name="external" size={16} color={C.g400}/>
+        </a>
+        <button style={row} onClick={()=>{ setOpen(false); onNotif(); }}><Icon name="bell"/><span style={{flex:1}}>通知の受け取り設定</span><Icon name="right" size={16} color={C.g400}/></button>
+        {setTestMode && <button style={row} onClick={()=>setTestMode(!testMode)}>
+          <Icon name="flask"/><span style={{flex:1}}>テストモード</span>
+          <span style={{fontSize:12,fontWeight:700,padding:"3px 10px",borderRadius:999,background:testMode?"#C2570C":C.paper,color:testMode?"#fff":C.g500}}>{testMode?"ON":"OFF"}</span>
+        </button>}
+        <button style={{...row,color:C.red,borderBottom:"none"}} onClick={()=>{ setOpen(false); onLogout(); }}><Icon name="logout"/><span>ログアウト</span></button>
+      </Sheet>
+    </>
   );
 }
 
@@ -1979,7 +2129,7 @@ function AdminOverview({ ctx }) {
           background:today>deadline?C.redBg:C.amberBg,
           border:`1px solid ${today>deadline?C.redLight:C.amberLight}`,
           color:today>deadline?C.red:C.amber}}>
-          {today>deadline?"🔒 提出期限終了："+fmtDs(deadline):"📅 提出期限："+fmtDs(deadline)}
+          {today>deadline?"提出期限終了："+fmtDs(deadline):"提出期限："+fmtDs(deadline)}
         </div>
       )}
       <div style={{display:"flex",gap:8,padding:"0 16px 14px"}}>
@@ -2021,11 +2171,11 @@ function AdminOverview({ ctx }) {
                   return(
                     <div style={{display:"flex",gap:6,alignItems:"center",marginTop:2,flexWrap:"wrap"}}>
                       {isSub&&<span style={{fontSize:11,color:C.amber,fontFamily:SANS,fontWeight:600}}>
-                        ⏳ 提出済み（{dc}日）
+                        提出済み（{dc}日）
                       </span>}
-                      {!isSub&&<span style={{fontSize:11,color:C.g400,fontFamily:SANS}}>⏸ 未提出</span>}
+                      {!isSub&&<span style={{fontSize:11,color:C.g400,fontFamily:SANS}}>未提出</span>}
                       {cd>0&&<span style={{fontSize:11,color:C.green,fontFamily:SANS,fontWeight:700}}>
-                        ✅ 確定（{cd}日）
+                        確定（{cd}日）
                       </span>}
                     </div>
                   );
@@ -2042,12 +2192,12 @@ function AdminOverview({ ctx }) {
                 <>
                 {dc>0&&(
                   <div style={{padding:"0 16px 6px"}}>
-                    <div style={{fontSize:10,color:C.amber,fontFamily:SANS,marginBottom:4,fontWeight:700}}>⏳ 提出済みシフト</div>
+                    <div style={{fontSize:10,color:C.amber,fontFamily:SANS,marginBottom:4,fontWeight:700}}>提出済みシフト</div>
                     <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
                       {Object.entries(ms).sort(([a],[b])=>a.localeCompare(b)).flatMap(([k,v])=>{
                         const chips=[];
-                        if(v.day){const tc=timeColor(v.day.start||"");chips.push(<Chip key={k+"d"} color={tc.color} bg={tc.bg}>☀️ {k.slice(5)} {shiftLabel(v.day)}</Chip>);}
-                        if(v.night)chips.push(<Chip key={k+"n"} color="#A5B4FC" bg="#1A1F3A22">🌙 {k.slice(5)}</Chip>);
+                        if(v.day){const tc=timeColor(v.day.start||"");chips.push(<Chip key={k+"d"} color={tc.color} bg={tc.bg}>{k.slice(5)} {shiftLabel(v.day)}</Chip>);}
+                        if(v.night)chips.push(<Chip key={k+"n"} color="#A5B4FC" bg="#1A1F3A22">{k.slice(5)}</Chip>);
                         return chips;
                       })}
                     </div>
@@ -2055,14 +2205,14 @@ function AdminOverview({ ctx }) {
                 )}
                 {confEntries.length>0&&(
                   <div style={{padding:"0 16px 10px"}}>
-                    <div style={{fontSize:10,color:C.green,fontFamily:SANS,marginBottom:4,fontWeight:700}}>✅ 確定済みシフト</div>
+                    <div style={{fontSize:10,color:C.green,fontFamily:SANS,marginBottom:4,fontWeight:700}}>確定済みシフト</div>
                     <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
                       {confEntries.flatMap(([ds,sess])=>{
                         const chips=[];
                         const de=sess.day?.find(e=>String(e.staffId)===String(s.id));
                         const ne=sess.night?.find(e=>String(e.staffId)===String(s.id));
-                        if(de)chips.push(<Chip key={ds+"cd"} color={C.green} bg={C.greenBg}>☀️ {ds.slice(5)} {shiftLabel(de)}</Chip>);
-                        if(ne)chips.push(<Chip key={ds+"cn"} color="#10B981" bg="#ECFDF5">🌙 {ds.slice(5)}</Chip>);
+                        if(de)chips.push(<Chip key={ds+"cd"} color={C.green} bg={C.greenBg}>{ds.slice(5)} {shiftLabel(de)}</Chip>);
+                        if(ne)chips.push(<Chip key={ds+"cn"} color="#10B981" bg="#ECFDF5">{ds.slice(5)}</Chip>);
                         return chips;
                       })}
                     </div>
@@ -2094,6 +2244,7 @@ function ShiftBuilder({ ctx }) {
   const [pending, setPending] = useState({});
   const [checked, setChecked] = useState({});       // まとめ操作で選んだ日
   const [bulkMsg, setBulkMsg] = useState(null);     // まとめ確定の結果メッセージ
+  const [adoptEdit, setAdoptEdit] = useState(null); // 採用時間の調整シート
   const [aiResult, setAiResult] = useState(null);
   const [loading, setLoading] = useState(false);
   // Extension request modal
@@ -2112,7 +2263,7 @@ function ShiftBuilder({ ctx }) {
       dateStr:extModal.dateStr, session:extModal.session,
       reqEnd:extEnd, note:extNote.trim(), status:"pending"}]);
     ctx.pushNotif(String(extModal.staffId),"extreq",
-      `⏰ 管理者から${fmtDs(extModal.dateStr)}（${extModal.session==="night"?"夜":"昼"}）〜${extEnd}への延長依頼`);
+      `管理者から${fmtDs(extModal.dateStr)}（${extModal.session==="night"?"夜":"昼"}）〜${extEnd}への延長依頼`);
     setExtModal(null);
   }
 
@@ -2163,6 +2314,20 @@ function ShiftBuilder({ ctx }) {
       return {...prev,[dateStr]:{...(prev[dateStr]||{}),[session]:newArr}};
     });
   }
+  // 採用者の時間を設定（追加 or 更新）/ 採用を外す
+  function setAdopt(dateStr, session, staffId, entry) {
+    setPending(prev => {
+      const arr = (prev[dateStr]?.[session]||[]).filter(x=>String(x.staffId)!==String(staffId));
+      const next = entry ? [...arr, {staffId, ...entry}] : arr;
+      return {...prev,[dateStr]:{...(prev[dateStr]||{}),[session]:next}};
+    });
+  }
+  // 一覧表のマスをタップ：未採用なら希望どおりで採用、採用中なら時間調整シートを開く
+  function onCell(dateStr, sess, st, w, sel) {
+    if (!sel) { setAdopt(dateStr, sess, st.id, {name:st.name, start:w.start, end:w.end}); return; }
+    setAdoptEdit({ key:`${dateStr}_${sess}_${st.id}_${Date.now()}`, dateStr, sess, staffId:st.id, name:st.name,
+      idx:staff.findIndex(x=>String(x.id)===String(st.id)), wish:w, start:sel.start, end:sel.end, adopted:true });
+  }
   // 日付のリストをまとめて確定（採用者がいる日だけ）。スタッフには1人1通で通知
   function confirmDates(dates) {
     const valid = dates.filter(ds => ((pending[ds]||{}).day||[]).length + ((pending[ds]||{}).night||[]).length > 0);
@@ -2180,8 +2345,8 @@ function ShiftBuilder({ ctx }) {
     Object.entries(perStaff).forEach(([sid,set]) => {
       const arr = [...set].sort();
       ctx.pushNotif(String(sid),"confirmed", arr.length===1
-        ? `✅ ${fmtDs(arr[0])} のシフトが確定しました`
-        : `✅ ${arr.length}日分のシフトが確定しました（${fmtDs(arr[0])}〜${fmtDs(arr[arr.length-1])}）`);
+        ? `${fmtDs(arr[0])} のシフトが確定しました`
+        : `${arr.length}日分のシフトが確定しました（${fmtDs(arr[0])}〜${fmtDs(arr[arr.length-1])}）`);
     });
     const clear = prev => { const n={...prev}; valid.forEach(ds=>delete n[ds]); return n; };
     setPending(clear); setChecked(clear);
@@ -2224,7 +2389,7 @@ function ShiftBuilder({ ctx }) {
     const names = new Set();
     readyList.forEach(ds=>[...getPending(ds,"day"),...getPending(ds,"night")].forEach(e=>names.add(String(e.staffId))));
     const n = confirmDates(readyList);
-    if (n>0) { setBulkMsg(`✅ ${n}日分を確定しました（${names.size}名に通知）`); setTimeout(()=>setBulkMsg(null),6000); }
+    if (n>0) { setBulkMsg(`${n}日分を確定しました（${names.size}名に通知）`); setTimeout(()=>setBulkMsg(null),6000); }
   }
 
   async function generateAI() {
@@ -2281,7 +2446,7 @@ function ShiftBuilder({ ctx }) {
     <div style={{paddingBottom:80}}>
       <MonthNav year={year} month={month} onPrev={prevM} onNext={nextM}/>
       <div style={{padding:"0 16px 12px",display:"flex",gap:8}}>
-        {[["grid","📊 一覧表"],["manual","✍️ 日別"],["ai","✨ AI自動"]].map(([m,l]) => (
+        {[["grid","一覧表"],["manual","日別"],["ai","AI自動"]].map(([m,l]) => (
           <button key={m} onClick={()=>setMode(m)} style={{
             flex:1,padding:"9px",borderRadius:10,border:`1.5px solid ${mode===m?C.caramel:C.latte}`,
             background:mode===m?`${C.caramel}15`:"#fff",color:mode===m?C.mocha:C.g500,
@@ -2292,21 +2457,21 @@ function ShiftBuilder({ ctx }) {
       {mode==="ai" && (
         <div style={{padding:"0 16px 12px"}}>
           <Btn variant="primary" full onClick={generateAI} disabled={loading}
-            style={{justifyContent:"center",background:`linear-gradient(135deg,#4F46E5,#7C3AED)`}}>
-            {loading?"⏳ 生成中...":"✨ AIでシフト案を生成"}
+            style={{justifyContent:"center",background:`#3F4BA0`}}>
+            {loading?"生成中...":"AIでシフト案を生成"}
           </Btn>
           {aiResult?.error && <p style={{color:C.red,fontSize:13,fontFamily:SANS,marginTop:8}}>{aiResult.error}</p>}
           {aiResult?.notes && (
             <div style={{marginTop:8,background:"#F0F0FF",borderRadius:10,padding:"10px 14px",
               fontSize:13,color:"#4338CA",border:"1px solid #C7D2FE",fontFamily:SANS}}>
-              💬 {aiResult.notes}
+              {aiResult.notes}
             </div>
           )}
           {Object.keys(pending).length>0 && (
             <div style={{marginTop:10}}>
               <Btn variant="primary" full onClick={confirmAll}
-                style={{justifyContent:"center",background:`linear-gradient(135deg,${C.green},#10B981)`}}>
-                ✅ AI案をすべて確定
+                style={{justifyContent:"center",background:`${C.green}`}}>
+                AI案をすべて確定
               </Btn>
             </div>
           )}
@@ -2319,13 +2484,13 @@ function ShiftBuilder({ ctx }) {
         if (submittedStaff.length === 0) return (
           <div style={{margin:"0 16px 10px",padding:"10px 14px",borderRadius:10,
             background:C.amberBg,border:`1px solid ${C.amberLight}`,fontSize:12,color:C.amber,fontFamily:SANS}}>
-            ⚠️ まだ誰もシフトを提出していません。スタッフがシフトを提出してから作成してください。
+            まだ誰もシフトを提出していません。スタッフがシフトを提出してから作成してください。
           </div>
         );
         return (
           <div style={{margin:"0 16px 10px",padding:"10px 14px",borderRadius:10,
             background:C.greenBg,border:`1px solid ${C.greenLight}`,fontSize:12,color:C.green,fontFamily:SANS}}>
-            ✅ 提出済み: {submittedStaff.map(s=>s.name).join("、")}（{submittedStaff.length}名）
+            提出済み: {submittedStaff.map(s=>s.name).join("、")}（{submittedStaff.length}名）
           </div>
         );
       })()}
@@ -2342,6 +2507,9 @@ function ShiftBuilder({ ctx }) {
       </div>
 
       {/* ── 一覧表モード：まとめ操作 + 表 ── */}
+      <AdoptSheet edit={adoptEdit} onClose={()=>setAdoptEdit(null)}
+        onSave={(st,en)=>{ setAdopt(adoptEdit.dateStr,adoptEdit.sess,adoptEdit.staffId,{name:adoptEdit.name,start:st,end:en}); setAdoptEdit(null); }}
+        onRemove={()=>{ setAdopt(adoptEdit.dateStr,adoptEdit.sess,adoptEdit.staffId,null); setAdoptEdit(null); }}/>
       {mode==="grid" && (
         <div style={{paddingBottom:8}}>
           {bulkMsg && (
@@ -2352,35 +2520,37 @@ function ShiftBuilder({ ctx }) {
             <button onClick={()=>{const o={};eligible.forEach(ds=>o[ds]=true);setChecked(o);}} disabled={eligible.length===0}
               style={{flex:1,padding:"9px 4px",borderRadius:10,border:`1px solid ${C.latte}`,background:"#fff",fontSize:12,
                 fontFamily:SANS,color:C.g600,cursor:eligible.length?"pointer":"not-allowed",opacity:eligible.length?1:0.45}}>
-              ☑ 全選択（{eligible.length}）</button>
+              全選択（{eligible.length}）</button>
             <button onClick={()=>setChecked({})} disabled={checkedList.length===0}
               style={{flex:1,padding:"9px 4px",borderRadius:10,border:`1px solid ${C.latte}`,background:"#fff",fontSize:12,
                 fontFamily:SANS,color:C.g600,cursor:checkedList.length?"pointer":"not-allowed",opacity:checkedList.length?1:0.45}}>
-              ☐ 解除</button>
+              解除</button>
             <button onClick={()=>setAllWishes(checkedList)} disabled={checkedList.length===0}
               style={{flex:1.6,padding:"9px 4px",borderRadius:10,border:`1.5px solid ${C.caramel}`,background:`${C.caramel}12`,
                 color:C.mocha,fontSize:12,fontWeight:700,fontFamily:SANS,
                 cursor:checkedList.length?"pointer":"not-allowed",opacity:checkedList.length?1:0.45}}>
-              👥 希望者を全員セット</button>
+              希望者を全員セット</button>
           </div>
-          <div style={{fontSize:10,color:C.g400,fontFamily:SANS,margin:"0 16px 8px",lineHeight:1.6}}>
-            日にチェック → 「全員セット」か各マスをタップで採用を調整 → 下の緑ボタンで確定。
-            点線・「仮」＝未提出の編集中。緑＝確定済み（タップで延長依頼）
+          <div style={{fontSize:12,color:C.g500,fontFamily:SANS,margin:"0 16px 10px",lineHeight:1.6}}>
+            希望をタップで採用、もう一度タップで時間を調整。日ごとに「確定する」か、チェックした日をまとめて確定できます。
+            緑の枠は確定済み（タップで延長を依頼）。
           </div>
           <ShiftGrid staff={staff} rows={gridRows} nightDays={nightDays}
             getWishes={getWishes} getPending={getPending} getConfirmed={getConfirmed}
             checked={checked} setChecked={setChecked}
-            onToggle={(ds,sess,sid,w)=>togglePending(ds,sess,sid,w)}
+            onCell={onCell}
             onReedit={reedit}
+            onConfirmDay={(ds)=>{ const n=confirmDates([ds]); if(n){ setBulkMsg(`${fmtDs(ds)}を確定しました`); setTimeout(()=>setBulkMsg(null),5000);} }}
             onExtend={(ds,sess,entry)=>openExtModal(ds,sess,entry)}/>
+
           {/* 画面下に固定：どこまでスクロールしても押せる */}
           <div style={{position:"sticky",bottom:0,zIndex:6,marginTop:10,
             padding:"10px 16px calc(10px + env(safe-area-inset-bottom))",
-            background:"linear-gradient(to top, #FAF6F1 70%, rgba(250,246,241,0))"}}>
+            background:"linear-gradient(to top, #F4F3F0 70%, rgba(244,243,240,0))"}}>
             <Btn variant="primary" full onClick={bulkConfirm} disabled={readyList.length===0}
-              style={{justifyContent:"center",background:`linear-gradient(135deg,${C.green},#10B981)`,
+              style={{justifyContent:"center",background:`${C.green}`,
                 boxShadow:"0 6px 18px rgba(5,150,105,0.35)"}}>
-              ✅ 選んだ{readyList.length}日をまとめて確定
+              選んだ{readyList.length}日をまとめて確定
             </Btn>
             {checkedList.length>0 && readyList.length<checkedList.length && (
               <div style={{fontSize:11,color:C.amber,fontFamily:SANS,marginTop:4,textAlign:"center"}}>
@@ -2395,8 +2565,8 @@ function ShiftBuilder({ ctx }) {
       {mode==="manual" && Object.values(pending).some(v=>((v.day||[]).length+(v.night||[]).length)>0) && (
         <div style={{padding:"0 16px 10px"}}>
           <Btn variant="primary" full onClick={confirmAll}
-            style={{justifyContent:"center",background:`linear-gradient(135deg,${C.green},#10B981)`}}>
-            ✅ 採用を選んだ日をまとめて確定（{Object.values(pending).filter(v=>((v.day||[]).length+(v.night||[]).length)>0).length}日）
+            style={{justifyContent:"center",background:`${C.green}`}}>
+            採用を選んだ日をまとめて確定（{Object.values(pending).filter(v=>((v.day||[]).length+(v.night||[]).length)>0).length}日）
           </Btn>
         </div>
       )}
@@ -2418,30 +2588,29 @@ function ShiftBuilder({ ctx }) {
         if (filter==="confirmed" && !isConf) return null;
 
         return (
-          <div key={dateStr} style={{margin:"0 16px 10px",borderRadius:16,overflow:"hidden",
-            boxShadow:"0 2px 8px rgba(44,24,16,0.06)",border:`1.5px solid ${isConf?C.greenLight:C.latte}`}}>
-            <div style={{background:isConf?`linear-gradient(135deg,${C.green},#10B981)`:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
-              padding:"9px 16px",display:"flex",alignItems:"center",justifyContent:"space-between"}}>
-              <div style={{display:"flex",alignItems:"center",gap:8}}>
-                <span style={{fontFamily:SERIF,fontSize:16,color:"#fff"}}>{fmtDs(dateStr)}</span>
-                <span style={{fontSize:11,color:"rgba(255,255,255,0.55)",fontFamily:SANS}}>（{jpW(dow)}）</span>
-                {isConf && <span style={{fontSize:11,color:"rgba(255,255,255,0.8)",fontFamily:SANS}}>✅ 確定済み</span>}
+          <div key={dateStr} style={{margin:"0 16px 10px",borderRadius:16,overflow:"hidden",background:"#fff",
+            border:`1px solid ${isConf?C.greenLight:C.g200}`}}>
+            <div style={{padding:"10px 12px 4px 16px",display:"flex",alignItems:"center",justifyContent:"space-between",minHeight:44}}>
+              <div style={{display:"flex",alignItems:"baseline",gap:6}}>
+                <span style={{fontFamily:SANS,fontSize:17,fontWeight:800,color:dow===0?C.red:dow===6?C.nightAcc:C.espresso,fontVariantNumeric:"tabular-nums"}}>{fmtDs(dateStr)}</span>
+                <span style={{fontSize:13,color:C.g500,fontFamily:SANS}}>{jpW(dow)}</span>
+                {isConf && <span style={{fontSize:12,color:C.green,fontWeight:700,fontFamily:SANS,display:"inline-flex",alignItems:"center",gap:3}}><Icon name="checkCircle" size={14}/>確定済み</span>}
               </div>
               {mode==="manual" && !isConf && (dayPend.length>0||nightPend.length>0) && (
-                <Btn variant="ghost" onClick={()=>confirmDay(dateStr)}
-                  style={{fontSize:11,padding:"3px 10px",color:"#fff",borderColor:"rgba(255,255,255,0.4)"}}>確定</Btn>
+                <Btn onClick={()=>{ const n=confirmDates([dateStr]); if(n){ setBulkMsg(`${fmtDs(dateStr)}を確定しました`); setTimeout(()=>setBulkMsg(null),5000);} }}
+                  style={{fontSize:13,minHeight:36,padding:"0 16px",background:C.green}}>この日を確定</Btn>
               )}
             </div>
-            <BuilderSession label="☀️ 昼の部" isNight={false}
+            <BuilderSession label="昼の部" isNight={false}
               wishes={dayWishes} pending={dayPend} confirmed={dayConf}
               isConfirmed={!!dayConf.length} staff={staff}
-              onToggle={(sid,e)=>togglePending(dateStr,"day",sid,e)} borderBottom={hasNight}
+              onToggle={(sid,e)=>togglePending(dateStr,"day",sid,e)} onAdjust={(w,sel)=>onCell(dateStr,"day",{id:w.staffId,name:w.name},w,sel)} borderBottom={hasNight}
               dateStr={dateStr} session="day" onSOS={sendSOS} onCancelSOS={cancelSOS} helpReqs={helpReqs}/>
             {hasNight && (
-              <BuilderSession label="🌙 夜の部" isNight
+              <BuilderSession label="夜の部" isNight
                 wishes={nightWishes} pending={nightPend} confirmed={nightConf}
                 isConfirmed={!!nightConf.length} staff={staff}
-                onToggle={(sid,e)=>togglePending(dateStr,"night",sid,e)} borderBottom={false}
+                onToggle={(sid,e)=>togglePending(dateStr,"night",sid,e)} onAdjust={(w,sel)=>onCell(dateStr,"night",{id:w.staffId,name:w.name},w,sel)} borderBottom={false}
                 dateStr={dateStr} session="night" onSOS={sendSOS} onCancelSOS={cancelSOS} helpReqs={helpReqs}/>
             )}
             {isConf && (
@@ -2456,7 +2625,7 @@ function ShiftBuilder({ ctx }) {
                       <button onClick={()=>openExtModal(dateStr,dayConf.includes(entry)?"day":"night",entry)}
                         style={{fontSize:11,padding:"4px 10px",borderRadius:8,border:`1px solid ${C.amberLight}`,
                           background:C.amberBg,color:C.amber,cursor:"pointer",fontFamily:SANS,fontWeight:600,flexShrink:0}}>
-                        ⏰ 延長依頼
+                        延長依頼
                       </button>
                     ) : (
                       <span style={{fontSize:10,color:C.amber,fontFamily:SANS,flexShrink:0}}>依頼送信済</span>
@@ -2467,7 +2636,7 @@ function ShiftBuilder({ ctx }) {
                   setPending(prev=>({...prev,[dateStr]:{day:dayConf,night:nightConf}}));
                   setConfirmed(prev=>{const c={...prev};if(c[monthKey]){const r={...c[monthKey]};delete r[dateStr];c[monthKey]=r;}return c;});
                 }} style={{fontSize:11,padding:"4px 12px",color:C.amber,borderColor:C.amberLight,marginTop:4}}>
-                  ✏️ 再編集
+                  再編集
                 </Btn>
               </div>
             )}
@@ -2483,7 +2652,7 @@ function ShiftBuilder({ ctx }) {
           <div style={{background:"#fff",borderRadius:"20px 20px 0 0",padding:"24px 20px 36px",
             width:"100%",maxWidth:480}}>
             <div style={{fontWeight:700,fontSize:16,fontFamily:SANS,color:C.espresso,marginBottom:4}}>
-              ⏰ 延長依頼を送る
+              延長依頼を送る
             </div>
             <div style={{fontSize:13,color:C.g500,fontFamily:SANS,marginBottom:16}}>
               {extModal.name}　{fmtDs(extModal.dateStr)}（{extModal.session==="night"?"夜":"昼"}）
@@ -2511,7 +2680,7 @@ function ShiftBuilder({ ctx }) {
               </button>
               <button onClick={sendExtReq}
                 style={{flex:2,padding:"13px",borderRadius:12,border:"none",
-                  background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
+                  background:`${C.espresso}`,
                   color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>
                 依頼を送る →
               </button>
@@ -2524,32 +2693,48 @@ function ShiftBuilder({ ctx }) {
 }
 
 /* ─── 一覧表：全スタッフの希望・採用・確定を1画面で ─── */
+// 希望の範囲内で選べる開始・終了時間
+function rangeOptions(wish, sess) {
+  const times = sess === "night" ? NIGHT_TIMES : DAY_TIMES;
+  const clock = times.filter(t => !isSentinel(t));
+  const lo = toHour(wish.start, sess), hi = toHour(wish.end, sess, true);
+  const starts = [...(wish.start === "OP" ? ["OP"] : []), ...clock.filter(t => { const h = toHour(t, sess); return h >= lo && h < hi; })];
+  const endsFor = st => {
+    const sh = toHour(st, sess);
+    return [...clock.filter(t => { const h = toHour(t, sess, true); return h > sh && h <= hi; }), ...(wish.end === "CL" ? ["CL"] : [])];
+  };
+  return { starts, endsFor };
+}
+
 function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed, checked, setChecked,
-                     onToggle, onReedit, onExtend }) {
+                     onCell, onReedit, onExtend, onConfirmDay }) {
   const short = n => { const f = (n || "").split(" ")[0]; return f.length > 4 ? f.slice(0, 4) : f; };
   const lab = e => `${e.start}-${e.end}`;                  // 例: OP-13:00 / 10:00-CL
-  const th = { position:"sticky", top:0, zIndex:2, background:C.paper, padding:"6px 4px", fontSize:10,
+  const Lab = ({ e }) => (`${e.start}-${e.end}`.length > 9
+    ? <span style={{display:"flex",flexDirection:"column",lineHeight:1.15}}><span>{e.start}</span><span>–{e.end}</span></span>
+    : <span>{lab(e)}</span>);
+  const th = { position:"sticky", top:0, zIndex:2, background:"#FAFAF8", padding:"8px 4px", fontSize:11,
                color:C.g600, fontFamily:SANS, fontWeight:700, borderBottom:`1px solid ${C.latte}`, textAlign:"center" };
   return (
-    <div style={{margin:"0 12px",border:`1px solid ${C.latte}`,borderRadius:14,overflow:"auto",
-      maxHeight:"calc(100vh - 230px)",minHeight:180,background:"#fff",WebkitOverflowScrolling:"touch"}}>
+    <div style={{margin:"0 12px",border:`1px solid ${C.latte}`,borderRadius:16,overflow:"auto",
+      maxHeight:"calc(100vh - 250px)",minHeight:180,background:"#fff",WebkitOverflowScrolling:"touch"}}>
       <table style={{borderCollapse:"separate",borderSpacing:0,minWidth:"100%"}}>
         <thead>
           <tr>
-            <th style={{...th,left:0,zIndex:4,minWidth:84,textAlign:"left",paddingLeft:8}}>日付</th>
+            <th style={{...th,left:0,zIndex:4,minWidth:92,textAlign:"left",paddingLeft:12}}>日付</th>
             {staff.map((s, i) => (
-              <th key={s.id} style={{...th,minWidth:68}}>
-                <div style={{display:"flex",justifyContent:"center"}}><Avatar name={s.name} idx={i} size={20}/></div>
-                <div style={{marginTop:2,whiteSpace:"nowrap"}}>{short(s.name)}</div>
+              <th key={s.id} style={{...th,minWidth:80}}>
+                <div style={{display:"flex",justifyContent:"center"}}><Avatar name={s.name} idx={i} size={24}/></div>
+                <div style={{marginTop:3,whiteSpace:"nowrap"}}>{short(s.name)}</div>
               </th>
             ))}
-            <th style={{...th,minWidth:40}}>採用</th>
+            <th style={{...th,minWidth:44}}>人数</th>
           </tr>
         </thead>
         <tbody>
           {rows.length === 0 && (
-            <tr><td colSpan={staff.length + 2} style={{padding:"28px 12px",textAlign:"center",color:C.g400,fontSize:13,fontFamily:SANS}}>
-              表示する日がありません（フィルターを「全日表示」にすると全部見られます）
+            <tr><td colSpan={staff.length + 2} style={{padding:"32px 12px",textAlign:"center",color:C.g400,fontSize:13,fontFamily:SANS,lineHeight:1.7}}>
+              表示する日がありません。<br/>上の切り替えで「全日」を選ぶと、希望のない日も表示されます。
             </td></tr>
           )}
           {rows.map(({ d, dateStr, dow }) => {
@@ -2564,30 +2749,33 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
             const nConf = conf.day.length + (hasNight ? conf.night.length : 0);
             const canCheck = !isConf && hasWish;
             const on = !!checked[dateStr];
-            const bg = isConf ? C.greenBg : on ? "#FFF8EB" : "#fff";
+            const bg = isConf ? "#F3F8F5" : on ? "#FBF6EE" : "#fff";
             const dcol = dow === 0 ? C.red : dow === 6 ? C.nightAcc : C.espresso;
-            const td = { padding:"5px 3px",borderBottom:`1px solid ${C.g100}`,background:bg,verticalAlign:"middle",textAlign:"center" };
+            const td = { padding:"6px 4px",borderBottom:`1px solid ${C.g100}`,background:bg,verticalAlign:"middle",textAlign:"center" };
             return (
               <tr key={dateStr}>
-                <td style={{...td,position:"sticky",left:0,zIndex:1,textAlign:"left",paddingLeft:6,
-                  borderRight:`1px solid ${C.g100}`,minWidth:84}}>
-                  <div style={{display:"flex",alignItems:"center",gap:6}}>
+                <td style={{...td,position:"sticky",left:0,zIndex:1,textAlign:"left",paddingLeft:10,
+                  borderRight:`1px solid ${C.g100}`,minWidth:92}}>
+                  <div style={{display:"flex",alignItems:"center",gap:8}}>
                     {canCheck
-                      ? <button aria-label={`${fmtDs(dateStr)}を選択`} onClick={()=>setChecked(prev=>({...prev,[dateStr]:!prev[dateStr]}))}
-                          style={{width:20,height:20,borderRadius:6,flexShrink:0,cursor:"pointer",padding:0,
-                            border:`2px solid ${on?C.caramel:C.g300}`,background:on?C.caramel:"#fff",color:"#fff",
-                            fontSize:13,lineHeight:1,display:"flex",alignItems:"center",justifyContent:"center"}}>{on?"✓":""}</button>
-                      : <span style={{width:20,flexShrink:0}}/>}
+                      ? <button aria-label={`${fmtDs(dateStr)}を選択`} aria-pressed={on} onClick={()=>setChecked(prev=>({...prev,[dateStr]:!prev[dateStr]}))}
+                          style={{width:22,height:22,borderRadius:7,flexShrink:0,cursor:"pointer",padding:0,
+                            border:`2px solid ${on?C.espresso:C.g300}`,background:on?C.espresso:"#fff",color:"#fff",
+                            display:"flex",alignItems:"center",justifyContent:"center"}}>{on && <Icon name="check" size={14} stroke={3}/>}</button>
+                      : <span style={{width:22,flexShrink:0,display:"flex",justifyContent:"center",color:C.green}}>{isConf && <Icon name="checkCircle" size={18}/>}</span>}
                     <div>
-                      <div style={{fontFamily:SANS,fontSize:13,fontWeight:700,color:dcol,whiteSpace:"nowrap"}}>
-                        {parseInt(dateStr.slice(5,7))}/{d}<span style={{fontSize:10,fontWeight:500}}>({jpW(dow)})</span>
+                      <div style={{fontFamily:SANS,fontSize:14,fontWeight:700,color:dcol,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"}}>
+                        {parseInt(dateStr.slice(5,7))}/{d}<span style={{fontSize:11,fontWeight:500,marginLeft:2}}>{jpW(dow)}</span>
                       </div>
                       {isConf
-                        ? <button onClick={()=>onReedit(dateStr)}
-                            style={{fontSize:9,color:C.green,background:"none",border:"none",padding:0,cursor:"pointer",fontFamily:SANS,fontWeight:700,textDecoration:"underline"}}>
-                            ✅確定・再編集</button>
-                        : <div style={{fontSize:9,color:nSel>0?C.amber:C.g400,fontFamily:SANS,fontWeight:nSel>0?700:400}}>
-                            {nSel>0?`採用${nSel}名`:hasWish?"未選択":"希望なし"}</div>}
+                        ? <button onClick={()=>onReedit(dateStr)} aria-label={`${fmtDs(dateStr)}の確定を取り消して編集`}
+                            style={{fontSize:11,color:C.green,background:"none",border:"none",padding:"2px 0",cursor:"pointer",fontFamily:SANS,fontWeight:700}}>
+                            確定済・編集</button>
+                        : nSel>0
+                          ? <button onClick={()=>onConfirmDay(dateStr)} aria-label={`${fmtDs(dateStr)}を確定`}
+                              style={{marginTop:2,fontSize:11,fontWeight:700,border:"none",borderRadius:999,padding:"4px 10px",
+                                background:C.green,color:"#fff",cursor:"pointer",fontFamily:SANS,whiteSpace:"nowrap"}}>確定する</button>
+                          : <div style={{fontSize:11,color:C.g400,fontFamily:SANS}}>{hasWish?"未選択":"希望なし"}</div>}
                     </div>
                   </div>
                 </td>
@@ -2597,29 +2785,36 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                       const w   = wishes[sess].find(x => String(x.staffId) === String(st.id));
                       const c   = conf[sess].find(x => String(x.staffId) === String(st.id));
                       const sel = pend[sess].find(x => String(x.staffId) === String(st.id));
-                      const mark = hasNight ? (sess === "night" ? "🌙" : "☀️") : "";
-                      const base = { display:"block",width:"100%",margin:"1px 0",padding:"4px 2px",borderRadius:7,
-                                     fontSize:10,fontFamily:SANS,lineHeight:1.2,whiteSpace:"nowrap" };
+                      const night = sess === "night";
+                      const base = { display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:1,width:"100%",
+                                     minHeight:34,margin:"2px 0",padding:"4px 3px",borderRadius:9,fontSize:11,fontFamily:SANS,
+                                     lineHeight:1.2,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums" };
+                      const tag = hasNight && <span style={{fontSize:9,opacity:0.75,fontWeight:600}}>{night?"夜":"昼"}</span>;
                       if (isConf) {
                         return c
-                          ? <button key={sess} onClick={()=>onExtend(dateStr,sess,c)} title="タップで延長依頼"
-                              style={{...base,border:`1.5px solid ${C.green}`,background:"#fff",color:C.green,fontWeight:700,cursor:"pointer"}}>{mark}{lab(c)}</button>
-                          : <span key={sess} style={{display:"block",color:C.g300,fontSize:11}}>·</span>;
+                          ? <button key={sess} onClick={()=>onExtend(dateStr,sess,c)} aria-label={`${st.name} ${lab(c)}（確定）延長を依頼`}
+                              style={{...base,border:`1.5px solid ${C.green}`,background:"#fff",color:C.green,fontWeight:700,cursor:"pointer"}}>{tag}<Lab e={c}/></button>
+                          : <span key={sess} style={{display:"block",color:C.g300,fontSize:12,margin:"8px 0"}}>–</span>;
                       }
-                      if (!w) return <span key={sess} style={{display:"block",color:C.g300,fontSize:11,margin:"6px 0"}}>·</span>;
+                      if (!w) return <span key={sess} style={{display:"block",color:C.g300,fontSize:12,margin:"8px 0"}}>–</span>;
+                      const adjusted = sel && (sel.start !== w.start || sel.end !== w.end);
                       return (
-                        <button key={sess} onClick={()=>onToggle(dateStr,sess,st.id,w)}
-                          style={{...base,cursor:"pointer",fontWeight:sel?700:500,
-                            border:sel?`1.5px solid ${C.caramel}`:`1.5px ${w.submitted?"solid":"dashed"} ${C.g300}`,
-                            background:sel?C.caramel:"#fff",color:sel?"#fff":w.submitted?C.espresso:C.g400}}>
-                          {sel?"✓ ":""}{mark}{lab(w)}{!w.submitted?" 仮":""}
+                        <button key={sess} onClick={()=>onCell(dateStr,sess,st,w,sel)}
+                          aria-label={`${st.name} 希望${lab(w)}${sel?`、${lab(sel)}で採用中（タップで時間調整）`:"（タップで採用）"}`}
+                          style={{...base,cursor:"pointer",fontWeight:sel?700:600,
+                            border:sel?`1.5px solid ${night?C.night:C.espresso}`:`1.5px ${w.submitted?"solid":"dashed"} ${C.g300}`,
+                            background:sel?(night?C.night:C.espresso):"#fff",color:sel?"#fff":w.submitted?C.espresso:C.g400}}>
+                          {tag}
+                          <Lab e={sel || w}/>
+                          {adjusted && <span style={{fontSize:9,opacity:0.75,fontWeight:500}}>希望 {lab(w)}</span>}
+                          {!sel && !w.submitted && <span style={{fontSize:9,fontWeight:500}}>未提出</span>}
                         </button>
                       );
                     })}
                   </td>
                 ))}
-                <td style={{...td,fontFamily:SERIF,fontSize:15,color:isConf?C.green:nSel>0?C.espresso:C.g300,fontWeight:700}}>
-                  {isConf ? nConf : nSel || "-"}
+                <td style={{...td,fontFamily:SANS,color:isConf?C.green:nSel>0?C.espresso:C.g300,fontWeight:700}}>
+                  <div style={{fontSize:15,fontVariantNumeric:"tabular-nums"}}>{isConf ? nConf : nSel || "–"}</div>
                 </td>
               </tr>
             );
@@ -2630,12 +2825,65 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
   );
 }
 
-function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirmed, staff, onToggle, borderBottom, dateStr, session, onSOS, onCancelSOS, helpReqs }) {
+// 採用時間の調整シート（希望の範囲内で開始・終了を変える）
+function AdoptSheet({ edit, onClose, onSave, onRemove }) {
+  const [st, setSt] = useState(edit ? edit.start : "");
+  const [en, setEn] = useState(edit ? edit.end : "");
+  useEffect(() => { if (edit) { setSt(edit.start); setEn(edit.end); } }, [edit && edit.key]);
+  if (!edit) return null;
+  const { starts, endsFor } = rangeOptions(edit.wish, edit.sess);
+  const ends = endsFor(st);
+  const endVal = ends.includes(en) ? en : (ends[ends.length - 1] || "");
+  const presets = [
+    ["希望どおり", edit.wish.start, edit.wish.end],
+  ];
   return (
-    <div style={{background:isNight?"#F8F9FF":"#fff",borderBottom:borderBottom?`1px solid ${C.latte}`:"none",padding:"12px 16px"}}>
+    <Sheet open onClose={onClose} title="採用する時間"
+      footer={<>
+        {edit.adopted && <Btn variant="outline" onClick={onRemove} style={{flex:1,color:C.red,borderColor:C.redLight}}>採用を外す</Btn>}
+        <Btn variant="primary" onClick={()=>onSave(st, endVal)} disabled={!endVal} style={{flex:2}}>{edit.adopted ? "この時間に変更" : "この時間で採用"}</Btn>
+      </>}>
+      <div style={{display:"flex",alignItems:"center",gap:12,marginBottom:14}}>
+        <Avatar name={edit.name} idx={edit.idx} size={40}/>
+        <div>
+          <div style={{fontSize:16,fontWeight:700,fontFamily:SANS}}>{edit.name}</div>
+          <div style={{fontSize:13,color:C.g500,fontFamily:SANS}}>{fmtDs(edit.dateStr)}（{jpW(new Date(edit.dateStr).getDay())}）{edit.sess==="night"?"夜の部":"昼の部"}</div>
+        </div>
+      </div>
+      <div style={{background:C.paper,borderRadius:12,padding:"10px 14px",fontSize:13,fontFamily:SANS,color:C.g600,marginBottom:14}}>
+        提出された希望：<b style={{color:C.espresso}}>{edit.wish.start} 〜 {edit.wish.end}</b>
+        <div style={{fontSize:12,color:C.g500,marginTop:2}}>この範囲の中で、実際に入ってもらう時間を選べます。</div>
+      </div>
+      <div style={{display:"flex",gap:10,alignItems:"flex-end"}}>
+        <label style={{flex:1,fontSize:12,color:C.g500,fontFamily:SANS}}>開始
+          <select aria-label="開始時間" style={{...selectSt,marginTop:4}} value={st}
+            onChange={e=>{ const v=e.target.value; setSt(v); const ne=endsFor(v); if(!ne.includes(en)) setEn(ne[ne.length-1]||""); }}>
+            {starts.map(t=><option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+        <span style={{paddingBottom:13,color:C.g400}}>〜</span>
+        <label style={{flex:1,fontSize:12,color:C.g500,fontFamily:SANS}}>終了
+          <select aria-label="終了時間" style={{...selectSt,marginTop:4}} value={endVal} onChange={e=>setEn(e.target.value)}>
+            {ends.map(t=><option key={t} value={t}>{t}</option>)}
+          </select>
+        </label>
+      </div>
+      {(st!==edit.wish.start || endVal!==edit.wish.end) && (
+        <button onClick={()=>{ setSt(edit.wish.start); setEn(edit.wish.end); }}
+          style={{marginTop:12,fontSize:13,border:"none",background:"none",color:C.caramel,fontWeight:700,cursor:"pointer",padding:0,fontFamily:SANS}}>
+          希望どおりの時間に戻す
+        </button>
+      )}
+    </Sheet>
+  );
+}
+
+function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirmed, staff, onToggle, onAdjust, borderBottom, dateStr, session, onSOS, onCancelSOS, helpReqs }) {
+  return (
+    <div style={{background:"#fff",borderBottom:borderBottom?`1px solid ${C.g100}`:"none",padding:"8px 16px 12px"}}>
       <div style={{fontSize:11,fontWeight:700,color:isNight?C.nightAcc:C.amber,fontFamily:SANS,marginBottom:8,display:"flex",alignItems:"center",gap:4}}>
         {label}
-        {isConfirmed && <span style={{color:C.green}}> ✅ 確定({confirmed.length}名)</span>}
+        {isConfirmed && <span style={{color:C.green}}> 確定({confirmed.length}名)</span>}
         {!isConfirmed && <span style={{color:C.g400,fontWeight:400}}>（希望{wishes.length}名・選択{pending.length}名）</span>}
       </div>
       {!isConfirmed && wishes.length===0 && <p style={{fontSize:12,color:C.g400,margin:"0 0 6px",fontFamily:SANS}}>希望なし</p>}
@@ -2644,27 +2892,36 @@ function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirme
         const si = staff.findIndex(s=>s.id===w.staffId);
         const selected = pending.find(x=>x.staffId===w.staffId);
         return (
-          <button key={w.staffId} onClick={()=>onToggle(w.staffId,w)} style={{
-            display:"flex",alignItems:"center",gap:8,width:"100%",padding:"8px 10px",
-            borderRadius:10,marginBottom:4,cursor:"pointer",textAlign:"left",fontFamily:SANS,
-            background:selected?(isNight?`${C.nightAcc}15`:`${C.caramel}12`):"#fff",
-            border:`1.5px solid ${selected?(isNight?C.nightAcc:C.caramel):C.g200}`,
+          <div key={w.staffId} style={{display:"flex",alignItems:"stretch",gap:6,marginBottom:6}}>
+          <button onClick={()=>onToggle(w.staffId,w)} aria-pressed={!!selected} style={{
+            display:"flex",alignItems:"center",gap:10,flex:1,minWidth:0,minHeight:52,padding:"8px 10px",
+            borderRadius:12,cursor:"pointer",textAlign:"left",fontFamily:SANS,
+            background:selected?(isNight?`${C.nightAcc}12`:C.paper):"#fff",
+            border:`1.5px solid ${selected?(isNight?C.nightAcc:C.espresso):C.g200}`,
           }}>
-            <Avatar name={w.name} idx={si} size={28}/>
-            <div style={{flex:1}}>
-              <div style={{fontWeight:600,fontSize:13,color:C.espresso}}>{w.name}</div>
-              <div style={{display:"flex",alignItems:"center",gap:4,marginTop:2}}>
-                <span style={{fontSize:10,borderRadius:4,padding:"1px 6px",
-                  background:isNight?"#1A1F3A":tc.bg,color:isNight?"#A5B4FC":tc.color,
-                  border:`1px solid ${tc.color}60`}}>{shiftLabel(w)}</span>
+            <Avatar name={w.name} idx={si} size={30}/>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{fontWeight:700,fontSize:14,color:C.espresso}}>{w.name}</div>
+              <div style={{fontSize:12,color:C.g500,marginTop:1,fontVariantNumeric:"tabular-nums"}}>
+                {selected && (selected.start!==w.start || selected.end!==w.end)
+                  ? <><b style={{color:C.espresso}}>{shiftLabel(selected)}</b>（希望 {shiftLabel(w)}）</>
+                  : <>希望 {shiftLabel(w)}</>}
               </div>
             </div>
-            <div style={{width:20,height:20,borderRadius:"50%",
-              background:selected?(isNight?C.nightAcc:C.caramel):C.g200,
+            <div style={{width:22,height:22,borderRadius:"50%",
+              background:selected?(isNight?C.nightAcc:C.espresso):"#fff",border:selected?"none":`2px solid ${C.g300}`,boxSizing:"border-box",
               display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
-              {selected && <span style={{color:"#fff",fontSize:12}}>✓</span>}
+              {selected && <Icon name="check" size={13} color="#fff" stroke={3}/>}
             </div>
           </button>
+          {selected && onAdjust && (
+            <button onClick={()=>onAdjust(w,selected)} aria-label={`${w.name}の採用時間を調整`}
+              style={{width:56,flexShrink:0,borderRadius:12,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",
+                display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2,color:C.mocha,fontFamily:SANS,fontSize:11,fontWeight:700}}>
+              <Icon name="clock" size={17}/>時間
+            </button>
+          )}
+          </div>
         );
       })}
       {isConfirmed && confirmed.map((c,i) => {
@@ -2693,7 +2950,7 @@ function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirme
                     fontFamily:SANS,border:`1px solid ${sent?"#FCD34D":C.redLight}`,
                     background:sent?"#FEF9C3":C.redBg, color:sent?"#92400E":C.red,
                     transition:"all 0.15s"}}>
-                  {sent?`✅ ${s.name} 依頼済`:`🆘 ${s.name}`}
+                  {sent?`${s.name} 依頼済`:`${s.name}に依頼`}
                 </button>
                 {sent&&(
                   <span style={{fontSize:9,color:C.g400,fontFamily:SANS}}>← 押すと取消</span>
@@ -2786,20 +3043,20 @@ function ConfirmedView({ ctx, staffView, userId }) {
       {(tDay.length + tNight.length) > 0 && (
         <div style={{margin:"0 16px 10px",padding:"12px 14px",borderRadius:14,background:"#FFF8EB",border:`1.5px solid ${C.caramel}`}}>
           <div style={{fontWeight:700,color:C.mocha,fontSize:13,fontFamily:SANS,marginBottom:6}}>
-            📍 今日（{fmtDs(tStr)}）のメンバー
+            今日（{fmtDs(tStr)}）のメンバー
           </div>
           {tDay.length > 0 && <div style={{marginBottom:4}}>
-            <span style={{fontSize:11,color:C.amber,fontWeight:700,fontFamily:SANS,marginRight:6}}>☀️昼</span>{tDay.map(e => chipFor(e, "d"))}</div>}
+            <span style={{fontSize:11,color:C.amber,fontWeight:700,fontFamily:SANS,marginRight:6}}>昼</span>{tDay.map(e => chipFor(e, "d"))}</div>}
           {tNight.length > 0 && <div>
-            <span style={{fontSize:11,color:C.nightAcc,fontWeight:700,fontFamily:SANS,marginRight:6}}>🌙夜</span>{tNight.map(e => chipFor(e, "n"))}</div>}
+            <span style={{fontSize:11,color:C.nightAcc,fontWeight:700,fontFamily:SANS,marginRight:6}}>夜</span>{tNight.map(e => chipFor(e, "n"))}</div>}
         </div>
       )}
 
       {/* 見出し */}
       <div style={{margin:"0 16px 10px",padding:"10px 16px",borderRadius:12,
-        background:`linear-gradient(135deg,${C.green}18,${C.greenBg})`,
+        background:`${C.greenBg}`,
         border:`1px solid ${C.greenLight}`,display:"flex",alignItems:"center",gap:8}}>
-        <span style={{fontSize:20}}>✅</span>
+        <Icon name="checkCircle" size={22} color={C.green}/>
         <div style={{flex:1}}>
           <div style={{fontWeight:700,color:C.green,fontFamily:SANS,fontSize:14}}>確定シフト</div>
           <div style={{fontSize:11,color:C.green,fontFamily:SANS,marginTop:1,opacity:0.85}}>
@@ -2838,9 +3095,9 @@ function ConfirmedView({ ctx, staffView, userId }) {
 
       {shown.length === 0 && (
         <div style={{padding:"40px 16px",textAlign:"center"}}>
-          <div style={{fontSize:40,marginBottom:12}}>📋</div>
-          <div style={{fontFamily:SERIF,fontSize:18,color:C.espresso,marginBottom:6}}>
-            {confDates.length === 0 ? "確定シフトなし" : "この月のあなたの出勤はありません"}</div>
+          <div style={{width:64,height:64,borderRadius:20,background:C.paper,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px"}}><Icon name="inbox" size={30} color={C.g400}/></div>
+          <div style={{fontFamily:SANS,fontSize:17,fontWeight:700,color:C.espresso,marginBottom:6}}>
+            {confDates.length === 0 ? "確定したシフトはまだありません" : "この月のあなたの出勤はありません"}</div>
           <div style={{fontSize:13,color:C.g400,fontFamily:SANS}}>
             {confDates.length === 0
               ? (staffView ? "管理者がシフトを確定するまでお待ちください" : "シフト作成タブで確定してください")
@@ -2854,20 +3111,19 @@ function ConfirmedView({ ctx, staffView, userId }) {
         const dayConf = dayList(dateStr), nightConf = nightList(dateStr);
         const mine = isMine(dateStr);
         return (
-          <div key={dateStr} style={{margin:"0 16px 10px",borderRadius:16,overflow:"hidden",
-            boxShadow:"0 2px 8px rgba(44,24,16,0.06)",border:`1.5px solid ${mine?C.caramel:C.latte}`}}>
-            <div style={{background:mine?`linear-gradient(135deg,${C.caramel},${C.mocha})`:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
-              padding:"9px 16px",display:"flex",alignItems:"center",gap:8}}>
-              <span style={{fontFamily:SERIF,fontSize:16,color:"#fff"}}>{fmtDs(dateStr)}</span>
-              <span style={{fontSize:11,color:"rgba(255,255,255,0.65)",fontFamily:SANS}}>（{jpW(dow)}）</span>
-              {mine && <span style={{marginLeft:"auto",fontSize:11,color:"rgba(255,255,255,0.9)",fontFamily:SANS,fontWeight:700}}>← あなたのシフト</span>}
+          <div key={dateStr} style={{margin:"0 16px 10px",borderRadius:16,overflow:"hidden",background:"#fff",
+            border:`1px solid ${mine?C.caramel:C.g200}`,boxShadow:mine?`inset 3px 0 0 ${C.caramel}`:"none"}}>
+            <div style={{padding:"12px 16px 4px",display:"flex",alignItems:"baseline",gap:6}}>
+              <span style={{fontFamily:SANS,fontSize:17,fontWeight:800,color:dow===0?C.red:dow===6?C.nightAcc:C.espresso,fontVariantNumeric:"tabular-nums"}}>{fmtDs(dateStr)}</span>
+              <span style={{fontSize:13,color:C.g500,fontFamily:SANS}}>{jpW(dow)}曜日</span>
+              {mine && <span style={{marginLeft:"auto",fontSize:12,color:C.caramel,background:C.amberBg,borderRadius:999,padding:"3px 10px",fontFamily:SANS,fontWeight:700}}>あなたの出勤日</span>}
             </div>
             {dayConf.length > 0 && (
-              <ConfirmedSession label="☀️ 昼の部" entries={dayConf} staff={staff} sess="day"
+              <ConfirmedSession label="昼の部" entries={dayConf} staff={staff} sess="day"
                 myId={userId} staffView={staffView} borderBottom={nightConf.length > 0}/>
             )}
             {nightConf.length > 0 && (
-              <ConfirmedSession label="🌙 夜の部" entries={nightConf} staff={staff} sess="night"
+              <ConfirmedSession label="夜の部" entries={nightConf} staff={staff} sess="night"
                 myId={userId} staffView={staffView} isNight borderBottom={false}/>
             )}
           </div>
@@ -2887,7 +3143,8 @@ function ConfirmedSession({ label, entries, staff, sess, myId, staffView, isNigh
   return (
     <div style={{background:isNight?"#F8F9FF":"#fff",borderBottom:borderBottom?`1px solid ${C.latte}`:"none",padding:"12px 16px"}}>
       <div style={{display:"flex",alignItems:"center",marginBottom:4}}>
-        <div style={{fontSize:11,fontWeight:700,color:isNight?C.nightAcc:C.amber,fontFamily:SANS,flex:1}}>{label}</div>
+        <div style={{fontSize:12,fontWeight:700,color:isNight?C.nightAcc:C.amber,fontFamily:SANS,flex:1,display:"flex",alignItems:"center",gap:5}}>
+          <Icon name={isNight?"moon":"sun"} size={14}/>{label}</div>
         <div style={{fontSize:10,color:C.g400,fontFamily:SANS}}>
           {me ? (entries.length > 1 ? `あなた＋${entries.length - 1}名` : "あなた1人") : `${entries.length}名`}
         </div>
@@ -2913,7 +3170,7 @@ function ConfirmedSession({ label, entries, staff, sess, myId, staffView, isNigh
             <TimeBar e={e} sess={sess} color={isMe ? C.caramel : isNight ? C.nightAcc : C.mocha}/>
             {me && !isMe && (
               <div style={{fontSize:11,fontFamily:SANS,marginTop:4,color:ov?C.green:C.g400,fontWeight:ov?700:400}}>
-                {ov ? `🤝 あなたと重なる時間：${ov}` : "あなたとは時間が重なりません"}
+                {ov ? `あなたと重なる時間：${ov}` : "あなたとは時間が重なりません"}
               </div>
             )}
           </div>
@@ -2937,8 +3194,8 @@ function NightSettings({ ctx }) {
     <div style={{paddingBottom:32}}>
       <MonthNav year={year} month={month} onPrev={prevM} onNext={nextM}/>
       <div style={{padding:"0 16px 12px"}}>
-        <div style={{background:`linear-gradient(135deg,${C.night},${C.nightSoft})`,borderRadius:14,padding:"14px 16px",marginBottom:14}}>
-          <p style={{margin:0,color:"rgba(255,255,255,0.8)",fontSize:13,fontFamily:SANS}}>🌙 夜の部を開放する日をタップしてください</p>
+        <div style={{background:`${C.night}`,borderRadius:14,padding:"14px 16px",marginBottom:14}}>
+          <p style={{margin:0,color:"rgba(255,255,255,0.8)",fontSize:13,fontFamily:SANS}}>夜の部を開放する日をタップしてください</p>
         </div>
         <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3}}>
           {["日","月","火","水","木","金","土"].map(w=>(
@@ -2953,11 +3210,11 @@ function NightSettings({ ctx }) {
                 width:"100%",aspectRatio:"1",borderRadius:8,display:"flex",flexDirection:"column",
                 alignItems:"center",justifyContent:"center",cursor:"pointer",fontFamily:SANS,
                 border:on?`2px solid ${C.nightAcc}`:"1px solid #DDE2F5",
-                background:on?`linear-gradient(135deg,${C.night},${C.nightSoft})`:"#fff",
+                background:on?`${C.night}`:"#fff",
                 color:on?"#fff":dow===0?C.red:dow===6?C.nightAcc:C.espresso,
               }}>
                 <span style={{fontSize:12,fontWeight:on?700:400}}>{d}</span>
-                {on&&<span style={{fontSize:9,lineHeight:1}}>🌙</span>}
+                {on&&<Icon name="moon" size={14} color={C.nightAcc}/>}
               </button>
             );
           })}
@@ -2970,7 +3227,7 @@ function NightSettings({ ctx }) {
           : Object.keys(nightDays).filter(k=>k.startsWith(monthKey)).sort().map(k=>(
             <div key={k} style={{background:"#fff",borderRadius:12,padding:"11px 14px",marginBottom:8,
               display:"flex",alignItems:"center",gap:10,border:`1px solid ${C.latte}`}}>
-              <span style={{fontSize:18}}>🌙</span>
+              <Icon name="moon" size={20} color={C.nightAcc}/>
               <div style={{flex:1,fontFamily:SANS}}>
                 <div style={{fontWeight:700,color:C.espresso}}>{fmtDs(k)}（{jpW(new Date(k).getDay())}）</div>
                 <div style={{fontSize:12,color:C.nightAcc}}>夜の部 開放中</div>
@@ -2999,7 +3256,7 @@ function DeadlineSettings({ ctx }) {
   return (
     <div style={{padding:"0 16px 32px"}}>
       <MonthNav year={year} month={month} onPrev={prevM} onNext={nextM}/>
-      <SectionLabel>⏰ 提出期限の設定</SectionLabel>
+      <SectionLabel>提出期限の設定</SectionLabel>
       <div style={{background:"#fff",borderRadius:14,padding:"16px",marginBottom:16,border:`1px solid ${C.latte}`}}>
         <div style={{fontSize:13,color:C.g500,fontFamily:SANS,marginBottom:8}}>{year}年{month+1}月のシフト提出期限</div>
         <div style={{display:"flex",gap:8,marginBottom:10}}>
@@ -3010,12 +3267,12 @@ function DeadlineSettings({ ctx }) {
         {deadline&&(
           <div style={{fontSize:12,fontFamily:SANS,color:pastDeadline?C.red:C.green,
             padding:"8px 12px",borderRadius:8,background:pastDeadline?C.redBg:C.greenBg}}>
-            {pastDeadline?"🔒 期限終了（"+fmtDs(deadline)+"）":"✅ 期限設定済み："+fmtDs(deadline)}
+            {pastDeadline?"期限終了（"+fmtDs(deadline)+"）":"期限設定済み："+fmtDs(deadline)}
           </div>
         )}
       </div>
       {unsub.length>0&&(<>
-        <SectionLabel>🔓 未提出スタッフへの延長許可</SectionLabel>
+        <SectionLabel>未提出スタッフへの延長許可</SectionLabel>
         {unsub.map((s,i)=>{
           const si=ctx.staff.findIndex(x=>x.id===s.id);
           const hasExt=extensions[monthKey]?.[s.id];
@@ -3031,7 +3288,7 @@ function DeadlineSettings({ ctx }) {
           );
         })}
       </>)}
-      {unsub.length===0&&<EmptyMsg>全スタッフ提出済みです ✅</EmptyMsg>}
+      {unsub.length===0&&<EmptyMsg>全スタッフ提出済みです</EmptyMsg>}
     </div>
   );
 }
@@ -3043,7 +3300,7 @@ function SubAcceptModal({ sr, user, ctx, onCancel, onConfirm }) {
       display:"flex",alignItems:"center",justifyContent:"center",padding:24}}>
       <div style={{background:"#fff",borderRadius:24,padding:"32px 24px",width:"100%",maxWidth:400,
         boxShadow:"0 24px 80px rgba(0,0,0,0.4)",textAlign:"center"}}>
-        <div style={{fontSize:52,lineHeight:1,marginBottom:12}}>🤝</div>
+        <div style={{width:64,height:64,borderRadius:20,background:C.paper,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px"}}><Icon name="users" size={30} color={C.green}/></div>
         <div style={{fontFamily:SERIF,fontSize:22,color:C.espresso,marginBottom:8}}>
           代理を引き受けますか？
         </div>
@@ -3061,7 +3318,7 @@ function SubAcceptModal({ sr, user, ctx, onCancel, onConfirm }) {
         </div>
         <div style={{background:"#F0FDF4",borderRadius:12,padding:"10px 14px",marginBottom:20,
           border:`1px solid ${C.greenLight}`,fontSize:13,color:C.green,fontFamily:SANS}}>
-          ✅ 承認すると確定シフトに自動反映されます
+          承認すると確定シフトに自動反映されます
         </div>
         <div style={{display:"flex",gap:10}}>
           <button onClick={onCancel}
@@ -3071,9 +3328,9 @@ function SubAcceptModal({ sr, user, ctx, onCancel, onConfirm }) {
           </button>
           <button onClick={onConfirm}
             style={{flex:2,padding:"13px",borderRadius:12,border:"none",
-              background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,
+              background:`${C.espresso}`,
               color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>
-            承認する ✓
+            承認する
           </button>
         </div>
       </div>
@@ -3262,14 +3519,14 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
 
         {/* ── 管理者からの延長依頼 ── */}
         {myExtReqs.length>0&&(<>
-          <SectionLabel>⏰ 管理者から延長依頼（{myExtReqs.length}件）</SectionLabel>
+          <SectionLabel>管理者から延長依頼（{myExtReqs.length}件）</SectionLabel>
           {myExtReqs.map(er=>{
             const curEntry=myConfirmed[er.dateStr]?.[er.session]?.find(e=>String(e.staffId)===String(user.id));
             return(
               <div key={er.id} style={{background:"#fff",borderRadius:14,padding:"14px 16px",marginBottom:12,
                 border:`1.5px solid ${C.caramel}`}}>
                 <div style={{fontWeight:700,color:C.espresso,fontFamily:SANS,fontSize:14,marginBottom:8}}>
-                  📋 {fmtDs(er.dateStr)}（{er.session==="night"?"夜":"昼"}）の延長依頼
+                  {fmtDs(er.dateStr)}（{er.session==="night"?"夜":"昼"}）の延長依頼
                 </div>
                 <div style={{display:"flex",gap:8,marginBottom:10}}>
                   {curEntry&&<div style={{flex:1,background:C.paper,borderRadius:8,padding:"8px 10px",fontSize:12,fontFamily:SANS}}>
@@ -3282,7 +3539,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                     <div style={{fontWeight:700,color:C.mocha}}>{curEntry?.start||"OP"} 〜 {er.reqEnd}</div>
                   </div>
                 </div>
-                {er.note&&<div style={{fontSize:12,color:C.g500,fontFamily:SANS,marginBottom:10}}>📝 {er.note}</div>}
+                {er.note&&<div style={{fontSize:12,color:C.g500,fontFamily:SANS,marginBottom:10}}>{er.note}</div>}
                 {/* Counter */}
                 <div style={{display:"flex",gap:6,alignItems:"center",marginBottom:10,background:C.paper,
                   borderRadius:8,padding:"8px 10px"}}>
@@ -3294,15 +3551,15 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 </div>
                 <div style={{display:"flex",gap:8}}>
                   <Btn variant="primary" onClick={()=>acceptExtReq(er)}
-                    style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`linear-gradient(135deg,${C.green},#10B981)`}}>
-                    ✅ 〜{er.reqEnd}でOK
+                    style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`${C.green}`}}>
+                    〜{er.reqEnd}でOK
                   </Btn>
                   <Btn variant="outline" onClick={()=>counterExtReq(er)}
                     style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",color:C.amber,borderColor:C.amberLight}}>
-                    🔄 〜{counterEnd}で提案
+                    〜{counterEnd}で提案
                   </Btn>
                   <Btn variant="outline" onClick={()=>rejectExtReq(er)}
-                    style={{justifyContent:"center",fontSize:12,padding:"9px",color:C.red,borderColor:C.redLight}}>❌</Btn>
+                    style={{justifyContent:"center",fontSize:12,padding:"9px",color:C.red,borderColor:C.redLight}}>断る</Btn>
                 </div>
               </div>
             );
@@ -3311,12 +3568,12 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
 
         {/* ── 仲間からの代理募集 ── */}
         {openSubReqs.length>0&&(<>
-          <SectionLabel>🆘 代理募集 — 助けてください！（{openSubReqs.length}件）</SectionLabel>
+          <SectionLabel>代理募集：助けてください（{openSubReqs.length}件）</SectionLabel>
           {openSubReqs.map(sr=>(
             <div key={sr.id} style={{background:"#fff",borderRadius:14,padding:"14px 16px",marginBottom:10,
               border:`1.5px solid ${C.redLight}`}}>
               <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
-                <span style={{fontSize:22}}>🆘</span>
+                <Icon name="sos" size={22} color={C.red}/>
                 <div style={{flex:1}}>
                   <div style={{fontWeight:700,color:C.espresso,fontFamily:SANS,fontSize:14}}>
                     {fmtDs(sr.dateStr)}（{sr.session==="night"?"夜":"昼"}）
@@ -3336,14 +3593,14 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
               <div style={{display:"flex",gap:8}}>
                 <Btn variant="primary" onClick={()=>startAcceptSubReq(sr)}
                   style={{flex:2,justifyContent:"center",fontSize:13,padding:"12px",
-                    background:`linear-gradient(135deg,${C.espresso},${C.mocha})`}}>
+                    background:`${C.espresso}`}}>
                   代理を引き受ける
                 </Btn>
                 <button onClick={()=>setDeclineConfirm({...sr, __doDecline:()=>declineSubReq(sr)})}
                   style={{flex:1,padding:"12px",borderRadius:11,cursor:"pointer",
                     fontFamily:SANS,fontSize:13,fontWeight:700,
                     background:C.redBg,color:C.red,border:`2px solid ${C.red}`}}>
-                  ✕ 不可
+                  不可
                 </button>
               </div>
             </div>
@@ -3354,7 +3611,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
         {declineInfo && (
           <div style={{background:C.redBg,borderRadius:14,padding:"16px",marginBottom:14,
             border:`1px solid ${C.redLight}`,display:"flex",gap:12,alignItems:"flex-start"}}>
-            <span style={{fontSize:28}}>✕</span>
+            <Icon name="x" size={24} color={C.red}/>
             <div style={{flex:1}}>
               <div style={{fontWeight:700,color:C.red,fontFamily:SANS,fontSize:15,marginBottom:4}}>
                 不可にしました
@@ -3384,7 +3641,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
         {sentInfo && (
           <div style={{background:"#F0FDF4",borderRadius:14,padding:"16px",marginBottom:14,
             border:`1px solid ${C.greenLight}`,display:"flex",gap:12,alignItems:"flex-start"}}>
-            <span style={{fontSize:28}}>✅</span>
+            <Icon name="checkCircle" size={24} color={C.green}/>
             <div style={{flex:1}}>
               <div style={{fontWeight:700,color:C.green,fontFamily:SANS,fontSize:15,marginBottom:4}}>
                 {sentInfo.type==="sub"?"代理を募集しました":"申請を送信しました"}
@@ -3407,10 +3664,10 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
         )}
 
         {/* ── 申請フォーム ── */}
-        <SectionLabel>📝 申請する</SectionLabel>
+        <SectionLabel>申請する</SectionLabel>
         <div style={{background:"#fff",borderRadius:14,padding:"16px",marginBottom:16,border:`1px solid ${C.latte}`}}>
           <div style={{display:"flex",gap:6,marginBottom:12}}>
-            {[["sub","🆘 欠勤・代理"],["change","🔄 時間変更"],["extend","⏰ 延長"]].map(([v,l])=>(
+            {[["sub","欠勤・代理"],["change","時間変更"],["extend","延長"]].map(([v,l])=>(
               <button key={v} onClick={()=>setType(v)} style={{flex:1,padding:"8px 4px",borderRadius:9,cursor:"pointer",
                 fontFamily:SANS,fontSize:12,border:`1.5px solid ${type===v?C.caramel:C.latte}`,
                 background:type===v?`${C.caramel}15`:"#fff",color:type===v?C.mocha:C.g500,fontWeight:type===v?700:400}}>{l}</button>
@@ -3419,7 +3676,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
           {type==="sub"&&(
             <div style={{background:C.amberBg,borderRadius:8,padding:"8px 12px",marginBottom:10,
               fontSize:12,color:C.amber,fontFamily:SANS}}>
-              ⚠️ 欠勤する代わりに、他のスタッフに代理を自動募集します。誰かが引き受けた時点でシフトが更新されます。
+              欠勤する代わりに、他のスタッフに代理を自動募集します。誰かが引き受けた時点でシフトが更新されます。
             </div>
           )}
           <div style={{marginBottom:10}}>
@@ -3496,33 +3753,33 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
 
         {/* ── 自分の代理募集状況 ── */}
         {mySubReqs.length>0&&(<>
-          <SectionLabel>🆘 代理募集の状況</SectionLabel>
+          <SectionLabel>代理募集の状況</SectionLabel>
           {mySubReqs.map(sr=>(
             <div key={sr.id} style={{background:"#fff",borderRadius:12,padding:"11px 14px",marginBottom:8,border:`1px solid ${C.latte}`}}>
               <div style={{display:"flex",alignItems:"center",gap:6}}>
-                <span>🆘</span>
+                <Icon name="sos" size={18} color={C.red}/>
                 <span style={{fontWeight:700,fontSize:13,fontFamily:SANS,color:C.espresso,flex:1}}>
                   {fmtDs(sr.dateStr)}（{sr.session==="night"?"夜":"昼"}）代理募集
                 </span>
-                {sr.status==="accepted"?<span style={SBadge.green}>✅ 代理確定</span>
+                {sr.status==="accepted"?<span style={SBadge.green}>代理確定</span>
                   :sr.status==="cancelled"?<span style={SBadge.amber}>取消</span>
                   :sr.status==="allDeclined"?<span style={SBadge.red}>全員不可</span>
                   :sr.status==="absenceSent"?<span style={SBadge.amber}>欠勤申請済</span>
                   :<span style={SBadge.amber}>募集中</span>}
               </div>
               {sr.acceptedByName&&<div style={{fontSize:12,color:C.green,fontFamily:SANS,marginTop:3}}>
-                👤 {sr.acceptedByName}が引き受けました
+                {sr.acceptedByName}が引き受けました
               </div>}
               {sr.status==="allDeclined"&&(
                 <div style={{marginTop:8,background:C.redBg,borderRadius:10,padding:"10px 12px",border:`1px solid ${C.redLight}`}}>
                   <div style={{fontSize:13,color:C.red,fontFamily:SANS,marginBottom:8}}>
-                    😔 全員が不可でした。
+                    全員が不可でした。
                     管理者に欠勤申請を送りますか？
                   </div>
                   <div style={{display:"flex",gap:8}}>
                     <Btn variant="primary" onClick={()=>sendAbsenceToAdmin(sr)}
                       style={{flex:1,justifyContent:"center",fontSize:12,padding:"8px",
-                        background:`linear-gradient(135deg,${C.red},#EF4444)`}}>
+                        background:`${C.red}`}}>
                       はい、送信する
                     </Btn>
                     <Btn variant="outline" onClick={()=>setSubReqs(prev=>prev.map(r=>r.id===sr.id?{...r,status:"closed"}:r))}
@@ -3538,11 +3795,11 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
 
         {/* ── 変更・延長申請履歴 ── */}
         {myCh.length>0&&(<>
-          <SectionLabel>📋 変更・延長申請の履歴</SectionLabel>
+          <SectionLabel>変更・延長申請の履歴</SectionLabel>
           {myCh.map(r=>(
             <div key={r.id} style={{background:"#fff",borderRadius:12,padding:"11px 14px",marginBottom:8,border:`1px solid ${C.latte}`}}>
               <div style={{display:"flex",alignItems:"center",gap:6}}>
-                <span>{r.reqType==="extend"?"⏰":"🔄"}</span>
+                <Icon name={r.reqType==="extend"?"clock":"swap"} size={18} color={C.g500}/>
                 <span style={{fontWeight:700,fontSize:13,fontFamily:SANS,color:C.espresso,flex:1}}>
                   {fmtDs(r.dateStr)} {r.reqType==="extend"?"延長":"変更"}申請</span>
                 {sbadge(r.status)}
@@ -3559,7 +3816,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
 }
 
 /* ─── Admin: 申請管理 ─── */
-function AdminRequestsView({ ctx }) {
+function AdminRequestsView({ ctx, embedded }) {
   const { staff, absences, setAbsences, changeReqs, setChangeReqs,
           extReqs, setExtReqs, subReqs, setSubReqs,
           confirmed, setConfirmed, monthKey, year, month, prevM, nextM } = ctx;
@@ -3652,12 +3909,14 @@ function AdminRequestsView({ ctx }) {
   const hasAnything = pendingAb.length||pendingCh.length||respondedExt.filter(e=>e.status!=="confirmed").length;
 
   return(
-    <div style={{padding:"0 16px 60px"}}>
-      <MonthNav year={year} month={month} onPrev={prevM} onNext={nextM}/>
+    <div style={{padding:embedded?"4px 16px 0":"0 16px 60px"}}>
+      {embedded
+        ? <SectionLabel>対応が必要なこと</SectionLabel>
+        : <MonthNav year={year} month={month} onPrev={prevM} onNext={nextM}/>}
 
       {/* ── 延長依頼への返答 ── */}
       {respondedExt.filter(e=>e.status!=="confirmed").length>0&&(<>
-        <SectionLabel>📬 延長依頼への返答</SectionLabel>
+        <SectionLabel>延長依頼への返答</SectionLabel>
         {respondedExt.filter(e=>e.status!=="confirmed").map(er=>(
           <div key={er.id} style={{background:"#fff",borderRadius:14,padding:"14px 16px",marginBottom:10,
             border:`1.5px solid ${er.status==="accepted"?C.greenLight:er.status==="countered"?C.amberLight:C.redLight}`}}>
@@ -3666,33 +3925,33 @@ function AdminRequestsView({ ctx }) {
             </div>
             {er.status==="accepted"&&(
               <div style={{background:C.greenBg,borderRadius:8,padding:"8px 12px",marginBottom:10,
-                fontSize:12,color:C.green,fontFamily:SANS}}>✅ 〜{er.reqEnd}まで承認</div>
+                fontSize:12,color:C.green,fontFamily:SANS}}>〜{er.reqEnd}まで承認</div>
             )}
             {er.status==="countered"&&(
               <div style={{background:C.amberBg,borderRadius:8,padding:"8px 12px",marginBottom:10,
                 fontSize:12,color:C.amber,fontFamily:SANS}}>
-                🔄 カウンター：〜{er.counterEnd}（依頼：〜{er.reqEnd}）
+                カウンター：〜{er.counterEnd}（依頼：〜{er.reqEnd}）
               </div>
             )}
             {er.status==="rejected"&&(
               <div style={{background:C.redBg,borderRadius:8,padding:"8px 12px",marginBottom:10,
-                fontSize:12,color:C.red,fontFamily:SANS}}>❌ 断られました</div>
+                fontSize:12,color:C.red,fontFamily:SANS}}>断られました</div>
             )}
             {er.status==="accepted"&&(
               <Btn variant="primary" onClick={()=>confirmAccepted(er)} full
-                style={{justifyContent:"center",fontSize:12,background:`linear-gradient(135deg,${C.green},#10B981)`}}>
-                ✅ シフトを〜{er.reqEnd}に確定
+                style={{justifyContent:"center",fontSize:12,background:`${C.green}`}}>
+                シフトを〜{er.reqEnd}に確定
               </Btn>
             )}
             {er.status==="countered"&&(
               <div style={{display:"flex",gap:8}}>
                 <Btn variant="primary" onClick={()=>confirmCounter(er)}
-                  style={{flex:1,justifyContent:"center",fontSize:12,background:`linear-gradient(135deg,${C.green},#10B981)`}}>
-                  ✅ 〜{er.counterEnd}で確定
+                  style={{flex:1,justifyContent:"center",fontSize:12,background:`${C.green}`}}>
+                  〜{er.counterEnd}で確定
                 </Btn>
                 <Btn variant="outline" onClick={()=>rejectExt(er)}
                   style={{flex:1,justifyContent:"center",fontSize:12,color:C.red,borderColor:C.redLight}}>
-                  ❌ 却下
+                  却下
                 </Btn>
               </div>
             )}
@@ -3712,7 +3971,7 @@ function AdminRequestsView({ ctx }) {
             <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:10}}>
               <Avatar name={ab.name} idx={si} size={34}/>
               <div style={{flex:1}}>
-                <div style={{fontWeight:700,color:C.espresso,fontFamily:SANS}}>🤒 欠勤申請</div>
+                <div style={{fontWeight:700,color:C.espresso,fontFamily:SANS}}>欠勤申請</div>
                 <div style={{fontSize:12,color:C.g500,fontFamily:SANS}}>{ab.name}　{fmtDs(ab.dateStr)}（{ab.session==="night"?"夜":"昼"}）</div>
               </div>
             </div>
@@ -3720,11 +3979,11 @@ function AdminRequestsView({ ctx }) {
               理由：{ab.reason}</div>
             <div style={{display:"flex",gap:8}}>
               <Btn variant="primary" onClick={()=>approveAbsence(ab)}
-                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`linear-gradient(135deg,${C.green},#10B981)`}}>
-                ✅ 承認（シフト削除）</Btn>
+                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`${C.green}`}}>
+                承認（シフト削除）</Btn>
               <Btn variant="outline" onClick={()=>rejectReq(ab.id,ab.staffId,ab.dateStr,true)}
                 style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",color:C.red,borderColor:C.redLight}}>
-                ❌ 却下</Btn>
+                却下</Btn>
             </div>
           </div>
         );
@@ -3739,7 +3998,7 @@ function AdminRequestsView({ ctx }) {
             <div style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}>
               <Avatar name={cr.name} idx={si} size={34}/>
               <div style={{flex:1}}>
-                <div style={{fontWeight:700,color:C.espresso,fontFamily:SANS}}>{cr.reqType==="extend"?"⏰ 延長申請":"🔄 変更申請"}</div>
+                <div style={{fontWeight:700,color:C.espresso,fontFamily:SANS}}>{cr.reqType==="extend"?"延長申請":"変更申請"}</div>
                 <div style={{fontSize:12,color:C.g500,fontFamily:SANS}}>{cr.name}　{fmtDs(cr.dateStr)}（{cr.session==="night"?"夜":"昼"}）</div>
               </div>
             </div>
@@ -3758,19 +4017,19 @@ function AdminRequestsView({ ctx }) {
               理由：{cr.reason}</div>
             <div style={{display:"flex",gap:8}}>
               <Btn variant="primary" onClick={()=>approveChange(cr)}
-                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`linear-gradient(135deg,${C.green},#10B981)`}}>
-                ✅ 承認（更新）</Btn>
+                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`${C.green}`}}>
+                承認（更新）</Btn>
               <Btn variant="outline" onClick={()=>rejectReq(cr.id,cr.staffId,cr.dateStr,false)}
                 style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",color:C.red,borderColor:C.redLight}}>
-                ❌ 却下</Btn>
+                却下</Btn>
             </div>
           </div>
         );
       })}
 
-      {!hasAnything&&<EmptyMsg>未処理の申請はありません<br/><span style={{fontSize:12,color:C.g400}}>延長依頼はシフト作成タブの確定済みシフトから送れます</span></EmptyMsg>}
+      {!hasAnything&&!embedded&&<EmptyMsg>未処理の申請はありません<br/><span style={{fontSize:12,color:C.g400}}>延長依頼はシフト作成タブの確定済みシフトから送れます</span></EmptyMsg>}
 
-      {histAll.length>0&&(
+      {histAll.length>0&&!embedded&&(
         <details style={{marginTop:16}}>
           <summary style={{fontSize:13,color:C.g500,fontFamily:SANS,cursor:"pointer",marginBottom:8}}>
             処理済み（{histAll.length}件）
@@ -3778,7 +4037,7 @@ function AdminRequestsView({ ctx }) {
           {histAll.map(item=>(
             <div key={item.id} style={{background:"#fff",borderRadius:10,padding:"10px 12px",marginBottom:6,
               border:`1px solid ${C.latte}`,display:"flex",alignItems:"center",gap:8}}>
-              <span>{!item.reqType?"🤒":item.reqType==="extend"?"⏰":"🔄"}</span>
+              <Icon name={!item.reqType?"alert":item.reqType==="extend"?"clock":"swap"} size={18} color={C.g500}/>
               <div style={{flex:1,fontFamily:SANS}}>
                 <span style={{fontSize:13,fontWeight:600}}>{item.name}</span>
                 <span style={{fontSize:12,color:C.g500,marginLeft:6}}>{fmtDs(item.dateStr)}</span>
@@ -3863,7 +4122,7 @@ function AdminSettings({ ctx }) {
   const ResetCard = ({ where }) => (resetResult && resetResult.where === where) ? (
     <div ref={resultRef} style={{background:C.greenBg,border:`1.5px solid ${C.green}`,borderRadius:12,padding:"12px 14px",marginTop:10}}>
       <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:4}}>
-        <span style={{fontSize:20}}>✅</span>
+        <Icon name="checkCircle" size={22} color={C.green}/>
         <span style={{fontWeight:700,color:C.green,fontSize:14,fontFamily:SANS,flex:1}}>リセットしました</span>
         <span style={{fontSize:11,color:C.g400,fontFamily:SANS}}>{resetResult.at}</span>
       </div>
@@ -3887,11 +4146,11 @@ function AdminSettings({ ctx }) {
       {/* PIN unlock requests */}
       {unlockReqs.length>0 && (
         <div style={{marginBottom:18}}>
-          <SectionLabel>🔓 PIN解除依頼（{unlockReqs.length}件）</SectionLabel>
+          <SectionLabel>PIN解除依頼（{unlockReqs.length}件）</SectionLabel>
           {unlockReqs.map(m=>(
             <div key={m.id} style={{background:C.redBg,borderRadius:14,padding:"14px 16px",marginBottom:8,
               border:`1px solid ${C.redLight}`,display:"flex",alignItems:"center",gap:12}}>
-              <span style={{fontSize:24}}>🔓</span>
+              <Icon name="lock" size={24} color={C.amber}/>
               <div style={{flex:1,fontFamily:SANS}}>
                 <div style={{fontWeight:700,color:C.red,fontSize:14}}>
                   {staff.find(s=>s.id===m.staffId)?.name} さん
@@ -3899,7 +4158,7 @@ function AdminSettings({ ctx }) {
                 <div style={{fontSize:12,color:C.g500,marginTop:2}}>PINを忘れたため解除を依頼しています</div>
               </div>
               <Btn variant="primary" onClick={()=>resolveUnlock(m)}
-                style={{fontSize:12,padding:"8px 14px",background:`linear-gradient(135deg,${C.green},#10B981)`}}>
+                style={{fontSize:12,padding:"8px 14px",background:`${C.green}`}}>
                 初期化
               </Btn>
             </div>
@@ -3907,10 +4166,10 @@ function AdminSettings({ ctx }) {
         </div>
       )}
 
-      <SectionLabel>👥 スタッフ管理</SectionLabel>
+      <SectionLabel>スタッフ管理</SectionLabel>
       <div style={{background:C.paper,borderRadius:12,padding:"10px 14px",marginBottom:14,
         fontSize:12,color:C.g500,fontFamily:SANS,lineHeight:1.6}}>
-        💡 PIN・秘密の質問はスタッフ各自が設定・管理します。<br/>
+        PIN・秘密の質問はスタッフ各自が設定・管理します。<br/>
         管理者には内容は見えません。忘れた場合は「解除依頼」が届きます。
       </div>
 
@@ -3927,7 +4186,7 @@ function AdminSettings({ ctx }) {
               <Btn variant="primary" onClick={()=>saveEdit(s.id)}
                 style={{fontSize:12,padding:"7px 12px",flexShrink:0}}>保存</Btn>
               <button onClick={()=>{setEditId(null);setEditVal("");}}
-                style={{fontSize:12,color:C.g400,background:"none",border:"none",cursor:"pointer",fontFamily:SANS,flexShrink:0}}>✕</button>
+                style={{fontSize:12,color:C.g400,background:"none",border:"none",cursor:"pointer",fontFamily:SANS,flexShrink:0,display:"flex"}} aria-label="閉じる"><Icon name="x" size={16}/></button>
             </div>
           ) : (
             /* 通常表示 */
@@ -3936,7 +4195,7 @@ function AdminSettings({ ctx }) {
               <div style={{flex:1}}>
                 <div style={{fontWeight:600,fontFamily:SANS,color:C.espresso,fontSize:14}}>{s.name}</div>
                 <div style={{fontSize:11,color:s.pin?C.green:C.amber,fontFamily:SANS,marginTop:2}}>
-                  {s.pin?"🔐 PIN設定済み":"⚠️ 未設定"}
+                  {s.pin?"PIN設定済み":"未設定"}
                 </div>
               </div>
               <Btn variant="outline" onClick={()=>startEdit(s)}
@@ -3949,7 +4208,7 @@ function AdminSettings({ ctx }) {
       ))}
 
       {/* 新規スタッフ追加 */}
-      <SectionLabel>➕ スタッフを追加</SectionLabel>
+      <SectionLabel>スタッフを追加</SectionLabel>
       <div style={{background:"#fff",borderRadius:12,padding:"14px",border:`1px solid ${C.latte}`}}>
         <div style={{display:"flex",gap:8,marginBottom:10}}>
           <div style={{flex:1}}>
@@ -3985,7 +4244,7 @@ function AdminSettings({ ctx }) {
           display:"flex",alignItems:"center",justifyContent:"center",padding:24}}>
           <div style={{background:"#fff",borderRadius:22,padding:"28px 24px",
             width:"100%",maxWidth:360,boxShadow:"0 20px 60px rgba(0,0,0,0.35)",textAlign:"center"}}>
-            <div style={{fontSize:44,marginBottom:10}}>🗑️</div>
+            <div style={{width:64,height:64,borderRadius:20,background:C.paper,display:"flex",alignItems:"center",justifyContent:"center",margin:"0 auto 12px"}}><Icon name="trash" size={30} color={C.red}/></div>
             <div style={{fontFamily:SERIF,fontSize:20,color:C.espresso,marginBottom:8}}>
               本当に削除しますか？
             </div>
@@ -4010,7 +4269,7 @@ function AdminSettings({ ctx }) {
                 setDeleteConfirm(null);
               }}
                 style={{flex:1,padding:"13px",borderRadius:12,border:"none",
-                  background:`linear-gradient(135deg,${C.red},#EF4444)`,
+                  background:`${C.red}`,
                   color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>
                 削除する
               </button>
@@ -4021,19 +4280,19 @@ function AdminSettings({ ctx }) {
 
       {/* テストモード */}
       <div style={{marginTop:24}}>
-        <SectionLabel>🧪 テストモード</SectionLabel>
+        <SectionLabel>テストモード</SectionLabel>
         <div style={{background:testMode?"#FFF7ED":C.paper,borderRadius:12,padding:"14px 16px",
           border:`1px solid ${testMode?"#F97316":C.latte}`,marginBottom:8}}>
           <div style={{fontSize:13,color:C.g600,fontFamily:SANS,lineHeight:1.7,marginBottom:12}}>
             {testMode
-              ? "🟠 テストモード中です。操作は本番データに影響しません。"
+              ? "テストモード中です。操作は本番データに影響しません。"
               : "本番データに影響せず、機能を試せるテスト環境に切り替えられます。"}
           </div>
           {testMode ? (
             <div style={{display:"flex",gap:8}}>
               <Btn variant="primary" onClick={()=>doReset(true)} style={{flex:1,justifyContent:"center",fontSize:12,
-                background:"linear-gradient(135deg,#F97316,#EA580C)"}}>
-                🗑️ テストデータをリセット
+                background:"#C2570C"}}>
+                テストデータをリセット
               </Btn>
               <Btn variant="outline" onClick={()=>setTestMode(false)}
                 style={{flex:1,justifyContent:"center",fontSize:12,color:"#F97316",borderColor:"#F97316"}}>
@@ -4043,7 +4302,7 @@ function AdminSettings({ ctx }) {
           ) : (
             <Btn variant="outline" onClick={()=>setTestMode(true)} full
               style={{justifyContent:"center",color:"#F97316",borderColor:"#F97316"}}>
-              🧪 テストモードに切り替える
+              テストモードに切り替える
             </Btn>
           )}
           {testMode && <div style={{fontSize:11,color:C.g500,fontFamily:SANS,marginTop:8,lineHeight:1.6}}>
@@ -4055,7 +4314,7 @@ function AdminSettings({ ctx }) {
 
       {/* データリセット */}
       <div style={{marginTop:24}}>
-        <SectionLabel>🗑️ データ管理</SectionLabel>
+        <SectionLabel>データ管理</SectionLabel>
         {!resetConfirm ? (
           <Btn variant="outline" onClick={()=>setResetConfirm(true)}
             style={{color:C.red,borderColor:C.redLight,fontSize:12}}>
@@ -4071,7 +4330,7 @@ function AdminSettings({ ctx }) {
             <div style={{display:"flex",gap:8}}>
               <Btn variant="primary" onClick={()=>doReset(false)}
                 style={{flex:1,justifyContent:"center",fontSize:12,
-                  background:`linear-gradient(135deg,${C.red},#EF4444)`}}>
+                  background:`${C.red}`}}>
                 リセットする
               </Btn>
               <Btn variant="outline" onClick={()=>setResetConfirm(false)}
@@ -4087,49 +4346,63 @@ function AdminSettings({ ctx }) {
   );
 }
 
-/* ─── Admin Chat ─── */
+/* ─── Admin Chat：スタッフ一覧 → 個別トーク ─── */
 function AdminChat({ ctx }) {
-  const { staff, messages, setMessages } = ctx;
+  const { staff, messages, setMessages, setNotifs } = ctx;
   const [target, setTarget] = useState(null);
   const [input, setInput] = useState("");
-  const ref = useRef(null);
+  const same = (a,b) => String(a)===String(b);
   useEffect(()=>{
-    if(target!==null){
-      setMessages(prev=>prev.map(m=>(m.from===target&&m.to===0)?{...m,read:true}:m));
-      setTimeout(()=>ref.current?.scrollTo(0,99999),50);
-    }
+    if (target!==null && messages.some(m=>same(m.from,target)&&same(m.to,0)&&!m.read))
+      setMessages(prev=>prev.map(m=>(same(m.from,target)&&same(m.to,0)&&!m.read)?{...m,read:true}:m));
   },[target,messages.length]);
   function send() {
-    if(!input.trim()||target===null) return;
-    setMessages(prev=>[...prev,{id:Date.now(),from:0,to:target,text:input.trim(),ts:nowTime(),read:false}]);
-    ctx.pushNotif(target,"chat",`💬 管理者：${input.trim().slice(0,28)}${input.trim().length>28?"…":""}`);
-    setInput(""); setTimeout(()=>ref.current?.scrollTo(0,99999),50);
+    const text = input.trim();
+    if (!text || target===null) return;
+    const id = Date.now();
+    setInput("");
+    setMessages(prev=>[...prev,{id,from:0,to:target,text,ts:nowTime(),read:false}]);
+    ctx.pushNotif(target,"chat",`管理者：${text.slice(0,40)}${text.length>40?"…":""}`,{msgId:id});
   }
-  function cancel(id) { setMessages(prev=>prev.map(m=>m.id===id?{...m,cancelled:true}:m)); }
+  function cancel(id) {
+    setMessages(prev=>prev.map(m=>m.id===id?{...m,cancelled:true,text:""}:m));
+    setNotifs(prev=>prev.filter(n=>n.msgId!==id));
+  }
+  if (target!==null) {
+    const st = staff.find(s=>same(s.id,target));
+    return <ChatPane myId={0} toId={target} toName={st?st.name:""} messages={messages}
+      input={input} setInput={setInput} onSend={send} onCancel={cancel} onBack={()=>setTarget(null)}/>;
+  }
+  // 一覧：最新のメッセージ順
+  const rows = staff.map((s,i)=>{
+    const th = messages.filter(m=>(same(m.from,s.id)&&same(m.to,0))||(same(m.from,0)&&same(m.to,s.id)));
+    const last = th.reduce((a,m)=>!a||m.id>a.id?m:a,null);
+    const unread = th.filter(m=>same(m.from,s.id)&&!m.read&&!m.cancelled).length;
+    return {s,i,last,unread};
+  }).sort((a,b)=>(b.last?b.last.id:0)-(a.last?a.last.id:0));
   return (
-    <div style={{display:"flex",flexDirection:"column",height:"calc(100vh - 104px)"}}>
-      <div style={{display:"flex",gap:6,padding:"10px 14px",overflowX:"auto",
-        borderBottom:`1px solid ${C.latte}`,flexShrink:0,background:"#fff"}}>
-        {staff.map((s,i)=>{
-          const u=messages.filter(m=>String(m.from)===String(s.id)&&m.to===0&&!m.read&&!m.cancelled).length;
-          const active=target===s.id;
-          return(
-            <button key={s.id} onClick={()=>{setTarget(s.id);setMessages(prev=>prev.map(m=>(m.from===s.id&&m.to===0)?{...m,read:true}:m));setTimeout(()=>ref.current?.scrollTo(0,99999),50);}}
-              style={{display:"flex",alignItems:"center",gap:6,padding:"7px 12px",borderRadius:20,
-                border:`1px solid ${active?C.caramel:C.latte}`,background:active?`${C.caramel}18`:"#fff",
-                cursor:"pointer",fontFamily:SANS,fontSize:13,fontWeight:active?700:400,
-                color:active?C.mocha:C.g600,whiteSpace:"nowrap",flexShrink:0,position:"relative"}}>
-              <Avatar name={s.name} idx={i} size={22}/>
-              {s.name}{u>0&&<Badge>{u}</Badge>}
-            </button>
-          );
-        })}
-      </div>
-      {target!==null
-        ?<ChatPane myId={0} toId={target} toName={staff.find(s=>s.id===target)?.name||""}
-            messages={messages} chatRef={ref} input={input} setInput={setInput} onSend={send} onCancel={cancel}/>
-        :<EmptyMsg style={{paddingTop:60}}>スタッフを選んでチャット開始</EmptyMsg>
-      }
+    <div style={{padding:16}}>
+      {staff.length===0 && <EmptyMsg>スタッフが登録されると、ここから個別にやり取りできます。</EmptyMsg>}
+      {staff.length>0 && <div style={cardSt}>
+        {rows.map(({s,i,last,unread},k)=>(
+          <button key={s.id} onClick={()=>setTarget(s.id)}
+            style={{display:"flex",alignItems:"center",gap:12,width:"100%",padding:"13px 14px",border:"none",
+              borderTop:k?`1px solid ${C.g100}`:"none",background:"#fff",cursor:"pointer",textAlign:"left",fontFamily:SANS}}>
+            <Avatar name={s.name} idx={i} size={42}/>
+            <span style={{flex:1,minWidth:0}}>
+              <span style={{display:"flex",alignItems:"baseline",gap:8}}>
+                <span style={{flex:1,fontSize:15,fontWeight:700,color:C.espresso}}>{s.name}</span>
+                {last && <span style={{fontSize:11,color:C.g400}}>{last.ts}</span>}
+              </span>
+              <span style={{display:"block",fontSize:13,color:unread?C.espresso:C.g500,fontWeight:unread?600:400,marginTop:2,
+                whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>
+                {last ? (last.cancelled ? "送信が取り消されました" : (same(last.from,0)?"あなた：":"")+last.text) : "まだメッセージはありません"}
+              </span>
+            </span>
+            {unread>0 && <Badge>{unread}</Badge>}
+          </button>
+        ))}
+      </div>}
     </div>
   );
 }
@@ -4137,92 +4410,179 @@ function AdminChat({ ctx }) {
 /* ═══════════════════════════════════════════════
    SHARED UI COMPONENTS
 ═══════════════════════════════════════════════ */
-function ChatPane({ myId, toId, toName, messages, chatRef, input, setInput, onSend, onCancel }) {
-  const thread = messages.filter(m=>(m.from===myId&&m.to===toId)||(m.from===toId&&m.to===myId));
+function ChatPane({ myId, toId, toName, messages, input, setInput, onSend, onCancel, onBack }) {
+  const same = (a,b) => String(a)===String(b);
+  const thread = messages.filter(m=>(same(m.from,myId)&&same(m.to,toId))||(same(m.from,toId)&&same(m.to,myId))).sort((a,b)=>a.id-b.id);
+  const endRef = useRef(null);
+  const composing = useRef(false);
+  const [confirmId, setConfirmId] = useState(null);
+  useEffect(()=>{ try { endRef.current && endRef.current.scrollIntoView({block:"end"}); } catch {} }, [thread.length]);
+  const dayLabel = id => { const d=new Date(Math.floor(id)); return isNaN(d)?"":`${d.getMonth()+1}月${d.getDate()}日（${jpW(d.getDay())}）`; };
+  let prevDay = "";
+  // 日本語入力の変換確定(Enter)では送らない。PCのEnterのみ送信（Shift+Enterは改行）
+  const onKeyDown = e => {
+    if (e.key !== "Enter" || e.shiftKey) return;
+    if (composing.current || e.nativeEvent.isComposing || e.keyCode === 229) return;
+    e.preventDefault(); onSend();
+  };
   return (
-    <div style={{display:"flex",flexDirection:"column",flex:1,minHeight:0}}>
-      <div style={{padding:"9px 16px",background:C.paper,borderBottom:`1px solid ${C.latte}`,
-        fontSize:13,color:C.g500,fontFamily:SANS,flexShrink:0}}>💬 {toName} とのチャット</div>
-      <div ref={chatRef} style={{flex:1,overflowY:"auto",padding:"14px 16px",
-        display:"flex",flexDirection:"column",gap:10,minHeight:0,background:C.cream}}>
-        {thread.length===0 && <EmptyMsg>まだメッセージはありません</EmptyMsg>}
+    <div style={{display:"flex",flexDirection:"column",minHeight:"calc(100vh - 56px - 84px - env(safe-area-inset-top) - env(safe-area-inset-bottom))"}}>
+      <div style={{display:"flex",alignItems:"center",gap:8,padding:"10px 12px",background:"#fff",borderBottom:`1px solid ${C.latte}`}}>
+        {onBack && <button aria-label="一覧に戻る" onClick={onBack} style={{width:36,height:36,border:"none",background:"none",padding:0,color:C.espresso,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}><Icon name="left" size={22}/></button>}
+        <div style={{fontFamily:SANS,fontSize:15,fontWeight:700,color:C.espresso,paddingLeft:onBack?0:6}}>{toName}</div>
+      </div>
+      <div style={{flex:1,padding:"12px 14px 8px",display:"flex",flexDirection:"column",gap:6}}>
+        {thread.length===0 && <EmptyMsg>{toName}さんへの最初のメッセージを送りましょう。</EmptyMsg>}
         {thread.map(m=>{
-          const isMe = m.from===myId;
+          const isMe = same(m.from,myId);
+          const dl = dayLabel(m.id); const showDay = dl && dl!==prevDay; prevDay = dl || prevDay;
           return (
-            <div key={m.id} style={{display:"flex",flexDirection:"column",alignItems:isMe?"flex-end":"flex-start"}}>
-              <div style={{maxWidth:"78%",fontFamily:SANS,fontSize:14,lineHeight:1.55,wordBreak:"break-word",
-                padding:"11px 15px",borderRadius:isMe?"16px 16px 4px 16px":"16px 16px 16px 4px",
-                background:m.cancelled?C.g100:isMe?C.espresso:m.isHelp?"#FFF7ED":"#fff",
-                color:m.cancelled?C.g400:isMe?"#fff":m.isHelp?"#C2410C":C.espresso,
-                border:m.isHelp&&!m.cancelled?"1px solid #FED7AA":"none",
-                textDecoration:m.cancelled?"line-through":"none",opacity:m.cancelled?0.6:1}}>
-                {m.cancelled?"（送信取消）":m.text}
-              </div>
-              <div style={{display:"flex",alignItems:"center",gap:6,marginTop:3}}>
-                <span style={{fontSize:10,color:C.g400,fontFamily:SANS}}>{m.ts}</span>
-                {isMe&&!m.cancelled&&onCancel&&(
-                  <button onClick={()=>onCancel(m.id)} style={{fontSize:10,color:C.g400,background:"none",
-                    border:"none",cursor:"pointer",fontFamily:SANS,textDecoration:"underline"}}>取消</button>
+            <div key={m.id}>
+              {showDay && <div style={{textAlign:"center",margin:"10px 0 6px"}}><span style={{fontSize:11,color:C.g500,background:C.paper,borderRadius:999,padding:"3px 10px",fontFamily:SANS}}>{dl}</span></div>}
+              <div style={{display:"flex",flexDirection:"column",alignItems:isMe?"flex-end":"flex-start"}}>
+                {m.cancelled ? (
+                  <div style={{fontSize:12,color:C.g400,fontFamily:SANS,padding:"6px 2px"}}>{isMe?"送信を取り消しました":"メッセージが取り消されました"}</div>
+                ) : (
+                  <div style={{display:"flex",alignItems:"flex-end",gap:6,flexDirection:isMe?"row-reverse":"row",maxWidth:"86%"}}>
+                    <div style={{fontFamily:SANS,fontSize:15,lineHeight:1.6,wordBreak:"break-word",whiteSpace:"pre-wrap",padding:"9px 13px",
+                      borderRadius:18,borderBottomRightRadius:isMe?6:18,borderBottomLeftRadius:isMe?18:6,
+                      background:isMe?C.espresso:m.isHelp?C.redBg:"#fff",color:isMe?"#fff":m.isHelp?C.red:C.espresso,
+                      border:isMe?"none":`1px solid ${m.isHelp?C.redLight:C.latte}`}}>{m.text}</div>
+                    <span style={{fontSize:10.5,color:C.g400,fontFamily:SANS,whiteSpace:"nowrap",paddingBottom:2}}>{m.ts}</span>
+                  </div>
+                )}
+                {isMe && !m.cancelled && onCancel && (
+                  confirmId===m.id
+                    ? <div style={{display:"flex",gap:8,marginTop:4,fontFamily:SANS}}>
+                        <button onClick={()=>setConfirmId(null)} style={{fontSize:12,border:`1px solid ${C.latte}`,background:"#fff",borderRadius:999,padding:"4px 12px",color:C.g600,cursor:"pointer"}}>やめる</button>
+                        <button onClick={()=>{ onCancel(m.id); setConfirmId(null); }} style={{fontSize:12,border:"none",background:C.red,color:"#fff",borderRadius:999,padding:"4px 12px",fontWeight:700,cursor:"pointer"}}>送信を取り消す</button>
+                      </div>
+                    : <button onClick={()=>setConfirmId(m.id)} style={{fontSize:11,color:C.g400,background:"none",border:"none",cursor:"pointer",fontFamily:SANS,padding:"3px 2px"}}>取り消す</button>
                 )}
               </div>
             </div>
           );
         })}
+        <div ref={endRef}/>
       </div>
-      <div style={{display:"flex",gap:10,padding:"12px 16px",borderTop:`1px solid ${C.latte}`,
-        background:"#fff",flexShrink:0}}>
-        <input style={{...inputSt,flex:1}} placeholder="メッセージを入力..."
-          value={input} onChange={e=>setInput(e.target.value)}
-          onKeyDown={e=>e.key==="Enter"&&onSend()}/>
-        <Btn variant="primary" onClick={onSend}>送信</Btn>
+      <div style={{position:"sticky",bottom:"calc(58px + env(safe-area-inset-bottom))",display:"flex",gap:8,alignItems:"flex-end",padding:"10px 12px",
+        borderTop:`1px solid ${C.latte}`,background:"#fff"}}>
+        <textarea rows={1} aria-label="メッセージ" placeholder="メッセージを入力"
+          value={input} onChange={e=>setInput(e.target.value)} onKeyDown={onKeyDown}
+          onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}}
+          style={{...inputSt,flex:1,resize:"none",lineHeight:1.5,maxHeight:120,borderRadius:22,padding:"11px 16px",fontFamily:SANS}}/>
+        <button aria-label="送信" onClick={onSend} disabled={!input.trim()}
+          style={{width:46,height:46,borderRadius:23,border:"none",background:input.trim()?C.espresso:C.g200,color:"#fff",
+            cursor:input.trim()?"pointer":"default",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+          <Icon name="send" size={20}/>
+        </button>
       </div>
     </div>
   );
 }
 
-function MonthNav({ year, month, onPrev, onNext }) {
+/* ─── アイコン（線画SVG・currentColor） ─── */
+const ICON_PATHS = {
+  calendar:   "M7 3v3M17 3v3M4 9h16M5 5h14a1 1 0 011 1v13a1 1 0 01-1 1H5a1 1 0 01-1-1V6a1 1 0 011-1z",
+  check:      "M5 12.5l4.5 4.5L19 7.5",
+  checkCircle:"M8 12.5l3 3 5-6M12 21a9 9 0 100-18 9 9 0 000 18z",
+  swap:       "M7 7h12l-3-3M17 17H5l3 3",
+  chat:       "M20 12a8 8 0 01-11.6 7.1L4 20l1-4.2A8 8 0 1120 12z",
+  bell:       "M18 16V11a6 6 0 10-12 0v5l-1.5 2h15L18 16zM10 20.5a2 2 0 004 0",
+  home:       "M4 10.5L12 4l8 6.5V19a1 1 0 01-1 1h-4.5v-5.5h-5V20H5a1 1 0 01-1-1v-8.5z",
+  grid:       "M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z",
+  table:      "M4 5h16v14H4zM4 10h16M9 10v9",
+  more:       "M5 12h.01M12 12h.01M19 12h.01",
+  menu:       "M4 7h16M4 12h16M4 17h16",
+  users:      "M16 19v-1.5a3.5 3.5 0 00-3.5-3.5h-5A3.5 3.5 0 004 17.5V19M10 10.5a3.25 3.25 0 100-6.5 3.25 3.25 0 000 6.5zM20 19v-1.5a3.5 3.5 0 00-2.5-3.35M15.5 4.2a3.25 3.25 0 010 6.1",
+  clock:      "M12 7v5l3 2M12 21a9 9 0 100-18 9 9 0 000 18z",
+  moon:       "M20 14.5A8 8 0 119.5 4a6.5 6.5 0 0010.5 10.5z",
+  sun:        "M12 4V2.5M12 21.5V20M4 12H2.5M21.5 12H20M6.3 6.3L5.2 5.2M18.8 18.8l-1.1-1.1M6.3 17.7l-1.1 1.1M18.8 5.2l-1.1 1.1M12 16a4 4 0 100-8 4 4 0 000 8z",
+  settings:   "M12 15a3 3 0 100-6 3 3 0 000 6zM19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z",
+  logout:     "M15 17l5-5-5-5M20 12H9M12 20H5a1 1 0 01-1-1V5a1 1 0 011-1h7",
+  left:       "M15 5l-7 7 7 7",
+  right:      "M9 5l7 7-7 7",
+  down:       "M6 9l6 6 6-6",
+  plus:       "M12 5v14M5 12h14",
+  x:          "M6 6l12 12M18 6L6 18",
+  send:       "M5 12l15-7-5 15-3-6-7-2z",
+  alert:      "M12 9v4M12 17h.01M10.3 4.2L2.6 18a2 2 0 001.7 3h15.4a2 2 0 001.7-3L13.7 4.2a2 2 0 00-3.4 0z",
+  offline:    "M3 3l18 18M8.5 16.5a5 5 0 017 0M5 13a10 10 0 015.2-2.7M19 13a10 10 0 00-2.4-1.7M2 8.8a15 15 0 014.3-2.6M22 8.8A15 15 0 0011 5.1M12 20h.01",
+  lock:       "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 017 0v3",
+  edit:       "M4 20h4L19 9l-4-4L4 16v4zM13.5 6.5l4 4",
+  trash:      "M5 7h14M10 11v6M14 11v6M6 7l1 12a1 1 0 001 1h8a1 1 0 001-1l1-12M9 7V4h6v3",
+  timer:      "M12 8v5l2.5 1.5M9 2h6M12 21a8 8 0 100-16 8 8 0 000 16z",
+  flask:      "M9 3h6M10 3v6L4.5 18.2A1.8 1.8 0 006 21h12a1.8 1.8 0 001.5-2.8L14 9V3M7 15h10",
+  sos:        "M12 9v4M12 17h.01M12 21a9 9 0 100-18 9 9 0 000 18z",
+  external:   "M14 4h6v6M20 4l-9 9M18 14v5a1 1 0 01-1 1H5a1 1 0 01-1-1V7a1 1 0 011-1h5",
+  inbox:      "M4 13l2.5-8h11L20 13M4 13v6a1 1 0 001 1h14a1 1 0 001-1v-6M4 13h5l1 2h4l1-2h5",
+};
+function Icon({ name, size=20, color="currentColor", stroke=1.8, style }) {
+  const d = ICON_PATHS[name] || ICON_PATHS.more;
   return (
-    <div style={{display:"flex",alignItems:"center",justifyContent:"center",gap:20,padding:"13px 0 8px"}}>
-      <button onClick={onPrev} style={{background:"none",border:"none",fontSize:22,cursor:"pointer",color:C.caramel}}>‹</button>
-      <span style={{fontFamily:SERIF,fontSize:19,color:C.espresso,minWidth:130,textAlign:"center"}}>{year}年 {month+1}月</span>
-      <button onClick={onNext} style={{background:"none",border:"none",fontSize:22,cursor:"pointer",color:C.caramel}}>›</button>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke={color} strokeWidth={stroke}
+      strokeLinecap="round" strokeLinejoin="round" aria-hidden="true" style={{flexShrink:0,display:"block",...style}}>
+      <path d={d}/>
+    </svg>
+  );
+}
+
+function MonthNav({ year, month, onPrev, onNext }) {
+  const navBtn = {width:40,height:40,borderRadius:12,border:`1px solid ${C.latte}`,background:"#fff",color:C.espresso,
+    display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer",padding:0};
+  return (
+    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12,padding:"14px 16px 10px"}}>
+      <button aria-label="前の月" onClick={onPrev} style={navBtn}><Icon name="left" size={18}/></button>
+      <div style={{fontFamily:SANS,fontSize:18,fontWeight:700,color:C.espresso,letterSpacing:0.3,fontVariantNumeric:"tabular-nums"}}>
+        {year}年<span style={{fontSize:22,margin:"0 2px 0 6px"}}>{month+1}</span>月
+      </div>
+      <button aria-label="次の月" onClick={onNext} style={navBtn}><Icon name="right" size={18}/></button>
     </div>
   );
 }
 
 function Avatar({ name, idx, size=32 }) {
   return (
-    <span style={{width:size,height:size,borderRadius:"50%",background:sBg(idx),color:sColor(idx),
+    <span style={{width:size,height:size,borderRadius:"50%",background:sBg(idx<0?0:idx),color:sColor(idx<0?0:idx),
       display:"flex",alignItems:"center",justifyContent:"center",
-      fontWeight:700,fontSize:size*0.4,flexShrink:0,fontFamily:SANS}}>
-      {name[0]}
+      fontWeight:700,fontSize:size*0.42,flexShrink:0,fontFamily:SANS}}>
+      {(name||"?")[0]}
     </span>
   );
 }
 
 function Badge({ children }) {
   return (
-    <span style={{background:C.red,color:"#fff",fontSize:9,fontWeight:700,
-      borderRadius:10,padding:"1px 5px",fontFamily:SANS,lineHeight:1.4}}>{children}</span>
+    <span style={{background:C.red,color:"#fff",fontSize:10,fontWeight:700,minWidth:16,height:16,
+      borderRadius:8,padding:"0 4px",fontFamily:SANS,lineHeight:"16px",textAlign:"center",display:"inline-block"}}>{children}</span>
+  );
+}
+// アイコンの右上に付ける数字
+function DotBadge({ n }) {
+  if (!n) return null;
+  return (
+    <span style={{position:"absolute",top:-4,right:-8,minWidth:17,height:17,padding:"0 4px",borderRadius:9,
+      background:C.red,color:"#fff",fontSize:10,fontWeight:700,lineHeight:"17px",textAlign:"center",
+      fontFamily:SANS,border:"2px solid #fff",boxSizing:"content-box"}}>{n > 99 ? "99+" : n}</span>
   );
 }
 
 function Chip({ children, color, bg }) {
   return (
-    <span style={{fontSize:11,borderRadius:8,padding:"3px 8px",background:bg,color,
-      border:`1px solid ${color}44`,fontFamily:SANS}}>{children}</span>
+    <span style={{fontSize:11,borderRadius:999,padding:"3px 9px",background:bg,color,fontWeight:600,
+      border:`1px solid ${color}33`,fontFamily:SANS,whiteSpace:"nowrap"}}>{children}</span>
   );
 }
 
 function Btn({ variant="primary", children, onClick, full, disabled, style={} }) {
-  const base = {display:"flex",alignItems:"center",gap:6,cursor:disabled?"not-allowed":"pointer",
-    fontFamily:SANS,borderRadius:11,padding:"10px 18px",fontSize:13,fontWeight:600,
-    opacity:disabled?0.6:1,border:"none",transition:"opacity 0.15s",
-    ...(full?{width:"100%",justifyContent:"flex-start"}:{})};
+  const base = {display:"flex",alignItems:"center",justifyContent:"center",gap:6,cursor:disabled?"not-allowed":"pointer",
+    fontFamily:SANS,borderRadius:12,padding:"11px 18px",minHeight:44,fontSize:14,fontWeight:700,
+    opacity:disabled?0.45:1,border:"none",transition:"opacity .15s, transform .05s",boxSizing:"border-box",
+    ...(full?{width:"100%"}:{})};
   const variants = {
-    primary:{background:`linear-gradient(135deg,${C.espresso},${C.mocha})`,color:"#fff"},
-    outline:{background:"#fff",border:`1px solid ${C.latte}`,color:C.g600},
-    ghost:{background:"none",border:`1px solid ${C.latte}`,color:C.g500,padding:"6px 12px",fontSize:12},
+    primary:{background:C.espresso,color:"#fff"},
+    outline:{background:"#fff",border:`1px solid ${C.latte}`,color:C.espresso},
+    ghost:{background:"transparent",border:`1px solid ${C.latte}`,color:C.g600,padding:"6px 12px",minHeight:34,fontSize:12,fontWeight:600},
   };
   return <button onClick={onClick} disabled={disabled} style={{...base,...variants[variant],...style}}>{children}</button>;
 }
@@ -4231,155 +4591,220 @@ function Divider({ label }) {
   return (
     <div style={{display:"flex",alignItems:"center",gap:10}}>
       <div style={{flex:1,height:1,background:C.latte}}/>
-      <span style={{fontSize:11,color:C.g400,fontFamily:SANS}}>{label}</span>
+      <span style={{fontSize:12,color:C.g400,fontFamily:SANS}}>{label}</span>
       <div style={{flex:1,height:1,background:C.latte}}/>
     </div>
   );
 }
 
-function SectionLabel({ children }) {
+function SectionLabel({ children, right }) {
   return (
-    <div style={{fontFamily:SANS,fontSize:13,fontWeight:700,color:C.g600,
-      marginBottom:10,paddingBottom:6,borderBottom:`1px solid ${C.latte}`}}>{children}</div>
+    <div style={{display:"flex",alignItems:"baseline",justifyContent:"space-between",gap:8,
+      fontFamily:SANS,fontSize:15,fontWeight:700,color:C.espresso,margin:"18px 2px 10px"}}>
+      <span>{children}</span>{right}
+    </div>
   );
 }
 
 function EmptyMsg({ children, style }) {
-  return <p style={{textAlign:"center",color:C.g400,fontSize:13,fontFamily:SANS,padding:"24px 0",...style}}>{children}</p>;
+  return <div style={{textAlign:"center",color:C.g400,fontSize:13,lineHeight:1.7,fontFamily:SANS,padding:"28px 12px",...style}}>{children}</div>;
 }
 function ErrMsg({ children }) {
-  return <div style={{textAlign:"center",color:C.red,fontSize:13,fontFamily:SANS,margin:"4px 0 2px"}}>{children}</div>;
+  return <div role="alert" style={{textAlign:"center",color:C.red,fontSize:13,fontWeight:600,fontFamily:SANS,margin:"6px 0 2px"}}>{children}</div>;
 }
-const backBtn = {background:"none",border:"none",color:C.g400,fontSize:13,cursor:"pointer",fontFamily:SANS,marginBottom:14,padding:0,display:"block"};
-/* ─── Notification Bell + Panel ─── */
-// Notification type → tab mapping (admin tabs | staff tabs)
+const backBtn = {display:"inline-flex",alignItems:"center",gap:4,background:"none",border:"none",color:C.g500,fontSize:14,
+  cursor:"pointer",fontFamily:SANS,marginBottom:14,padding:"4px 0"};
+
+/* ─── 画面の骨組み：上部ヘッダー + 下部タブバー ─── */
+function AppHeader({ title, sub, left, right }) {
+  return (
+    <header style={{position:"sticky",top:0,zIndex:30,background:"rgba(255,255,255,0.94)",
+      backdropFilter:"saturate(180%) blur(12px)",WebkitBackdropFilter:"saturate(180%) blur(12px)",
+      borderBottom:`1px solid ${C.latte}`,paddingTop:"env(safe-area-inset-top)"}}>
+      <div style={{height:56,display:"flex",alignItems:"center",gap:10,padding:"0 12px 0 16px"}}>
+        {left}
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{fontFamily:SANS,fontSize:17,fontWeight:700,color:C.espresso,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{title}</div>
+          {sub && <div style={{fontFamily:SANS,fontSize:11,color:C.g500,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{sub}</div>}
+        </div>
+        <div style={{display:"flex",alignItems:"center",gap:4}}>{right}</div>
+      </div>
+    </header>
+  );
+}
+function HeaderIconBtn({ icon, label, onClick, badge, active }) {
+  return (
+    <button aria-label={label} onClick={onClick}
+      style={{position:"relative",width:42,height:42,borderRadius:12,border:"none",cursor:"pointer",padding:0,
+        background:active?C.paper:"transparent",color:C.espresso,display:"flex",alignItems:"center",justifyContent:"center"}}>
+      <Icon name={icon} size={22}/><DotBadge n={badge}/>
+    </button>
+  );
+}
+function TabBar({ tabs, active, onChange }) {
+  return (
+    <nav aria-label="メインメニュー" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:40,background:"rgba(255,255,255,0.97)",
+      backdropFilter:"saturate(180%) blur(12px)",WebkitBackdropFilter:"saturate(180%) blur(12px)",
+      borderTop:`1px solid ${C.latte}`,paddingBottom:"env(safe-area-inset-bottom)"}}>
+      <div style={{maxWidth:480,margin:"0 auto",display:"flex"}}>
+        {tabs.map(t => {
+          const on = active === t.k;
+          return (
+            <button key={t.k} onClick={()=>onChange(t.k)} aria-current={on?"page":undefined}
+              style={{flex:1,height:58,border:"none",background:"none",cursor:"pointer",padding:"6px 0 4px",
+                display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:3,
+                color:on?C.espresso:C.g400,fontFamily:SANS}}>
+              <span style={{position:"relative"}}>
+                <Icon name={t.icon} size={23} stroke={on?2.1:1.7}/><DotBadge n={t.badge}/>
+              </span>
+              <span style={{fontSize:10.5,fontWeight:on?700:500,letterSpacing:0.2}}>{t.label}</span>
+            </button>
+          );
+        })}
+      </div>
+    </nav>
+  );
+}
+// 下から出るシート（確認・編集用）
+function Sheet({ open, onClose, title, children, footer }) {
+  if (!open) return null;
+  // ヘッダー（背景ぼかし）の中から開いても画面全体に表示されるよう body 直下に描画
+  return createPortal(
+    <div onClick={e=>{ if(e.target===e.currentTarget) onClose&&onClose(); }}
+      style={{position:"fixed",inset:0,zIndex:9000,background:"rgba(20,14,10,0.45)",display:"flex",alignItems:"flex-end",justifyContent:"center"}}>
+      <div role="dialog" aria-modal="true" aria-label={title}
+        style={{background:"#fff",width:"100%",maxWidth:480,borderRadius:"20px 20px 0 0",maxHeight:"88vh",display:"flex",flexDirection:"column",
+          paddingBottom:"env(safe-area-inset-bottom)",animation:"sheetIn .22s ease-out"}}>
+        <style>{`@keyframes sheetIn{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}`}</style>
+        <div style={{width:36,height:4,borderRadius:2,background:C.g200,margin:"8px auto 0"}}/>
+        <div style={{display:"flex",alignItems:"center",padding:"10px 12px 6px 20px"}}>
+          <div style={{flex:1,fontFamily:SANS,fontSize:17,fontWeight:700,color:C.espresso}}>{title}</div>
+          {onClose && <button aria-label="閉じる" onClick={onClose} style={{width:40,height:40,border:"none",background:"none",color:C.g500,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}><Icon name="x"/></button>}
+        </div>
+        <div style={{overflowY:"auto",padding:"4px 20px 16px"}}>{children}</div>
+        {footer && <div style={{padding:"10px 20px 16px",borderTop:`1px solid ${C.g100}`,display:"flex",gap:10}}>{footer}</div>}
+      </div>
+    </div>, document.body
+  );
+}
+// 保存・通信の状態バナー
+function SyncBanner({ state, queued, isAdmin }) {
+  const denied = state === "denied";
+  return (
+    <div role="alert" style={{position:"fixed",left:12,right:12,top:"calc(64px + env(safe-area-inset-top))",zIndex:10001,maxWidth:456,margin:"0 auto",
+      background:denied?C.red:C.espresso,color:"#fff",borderRadius:14,padding:"11px 14px",display:"flex",gap:10,alignItems:"flex-start",
+      fontFamily:SANS,boxShadow:"0 8px 24px rgba(0,0,0,0.22)"}}>
+      <Icon name={denied?"lock":"offline"} size={20} style={{marginTop:1}}/>
+      <div style={{flex:1,fontSize:12.5,lineHeight:1.6}}>
+        {denied ? (<>
+          <b style={{fontSize:13}}>データを保存できません</b><br/>
+          {isAdmin
+            ? "データベースのアクセス権限（Firebaseのルール）が無効になっています。ルールを更新すると自動で再開します。"
+            : "管理者の設定が必要な状態です。管理者に連絡してください。"}
+        </>) : (<>
+          <b style={{fontSize:13}}>オフラインです</b><br/>
+          {queued > 0 ? `${queued}件の変更が送信待ちです。電波が戻ると自動で送信します。` : "電波の良い場所で開き直すと最新の内容になります。"}
+        </>)}
+        {queued > 0 && <div style={{opacity:0.85,marginTop:2}}>この画面を閉じると送信待ちの変更は消えます。</div>}
+      </div>
+    </div>
+  );
+}
+// 選択肢の切り替え（セグメント）
+function Segmented({ options, value, onChange }) {
+  return (
+    <div role="tablist" style={{display:"flex",background:C.paper,borderRadius:12,padding:3,gap:2}}>
+      {options.map(([v,l]) => {
+        const on = value === v;
+        return (
+          <button key={String(v)} role="tab" aria-selected={on} onClick={()=>onChange(v)}
+            style={{flex:1,minHeight:36,border:"none",borderRadius:10,cursor:"pointer",fontFamily:SANS,fontSize:13,
+              fontWeight:on?700:500,background:on?"#fff":"transparent",color:on?C.espresso:C.g500,
+              boxShadow:on?"0 1px 3px rgba(0,0,0,0.08)":"none",padding:"0 8px",whiteSpace:"nowrap"}}>{l}</button>
+        );
+      })}
+    </div>
+  );
+}
+// カード
+const cardSt = {background:"#fff",borderRadius:16,border:`1px solid ${C.latte}`,overflow:"hidden"};
+/* ─── 通知ベル + 通知一覧 ─── */
+// 通知の種類 → 移動先タブ（スタッフ側のタブ名。管理者側は AdminApp で読み替え）
 const NOTIF_NAV = {
   submitted: "overview",
   unlock:    "settings",
   chat:      "chat",
   confirmed: "confirmed",
   sos:       "chat",
-  absence:   "requests",
-  change:    "requests",
-  extreq:    "request",   // staff: extension request from manager
-  subreq:    "request",   // staff: sub request from peer
+  absence:   "request",
+  change:    "request",
+  extreq:    "request",
+  subreq:    "request",
 };
+const NOTIF_META = {
+  chat:      { icon:"chat",        color:C.blue,  bg:C.blueBg },
+  sos:       { icon:"sos",         color:C.red,   bg:C.redBg },
+  submitted: { icon:"calendar",    color:C.amber, bg:C.amberBg },
+  confirmed: { icon:"checkCircle", color:C.green, bg:C.greenBg },
+  unlock:    { icon:"lock",        color:C.red,   bg:C.redBg },
+  absence:   { icon:"alert",       color:C.red,   bg:C.redBg },
+  change:    { icon:"clock",       color:C.amber, bg:C.amberBg },
+  extreq:    { icon:"clock",       color:C.amber, bg:C.amberBg },
+  subreq:    { icon:"swap",        color:C.nightAcc, bg:"#EEF0F8" },
+};
+// 先頭の絵文字を取り除く（アイコンは種類から付けるため）
+const stripEmoji = t => String(t||"").replace(/^(?:[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2190}-\u{21FF}\u{FE0F}\u{200D}]+\s*)+/u, "");
+// 通知の時刻表示：今日なら時刻、それ以外は日付つき
+function notifWhen(n) {
+  const t = Math.floor(Number(n.id));
+  if (!t || t < 1e12) return n.ts || "";
+  const d = new Date(t), now = new Date();
+  const hm = d.toLocaleTimeString("ja-JP",{hour:"2-digit",minute:"2-digit"});
+  return d.toDateString() === now.toDateString() ? hm : `${d.getMonth()+1}/${d.getDate()} ${hm}`;
+}
 
 function NotifBell({ myId, notifs, setNotifs, onNavigate, isAdmin, onSettings }) {
   const [open, setOpen] = useState(false);
-  const wrapRef = useRef(null);
   const myNotifs = notifs.filter(n => String(n.to)===String(myId)).sort((a,b)=>b.id-a.id);
   const unread = myNotifs.filter(n=>!n.read).length;
-
-  // Click outside → close panel
-  useEffect(() => {
-    if (!open) return;
-    function handleOutside(e) {
-      if (wrapRef.current && !wrapRef.current.contains(e.target)) {
-        setOpen(false);
-      }
-    }
-    document.addEventListener("mousedown", handleOutside);
-    document.addEventListener("touchstart", handleOutside);
-    return () => {
-      document.removeEventListener("mousedown", handleOutside);
-      document.removeEventListener("touchstart", handleOutside);
-    };
-  }, [open]);
-
-  function toggleOpen() {
-    const next = !open;
-    setOpen(next);
-    if (next) {
-      // Mark all read when opening
-      setNotifs(prev=>prev.map(n=>n.to===myId?{...n,read:true}:n));
-    }
-  }
-  function markAll()  { setNotifs(prev=>prev.map(n=>String(n.to)===String(myId)?{...n,read:true}:n)); }
-  function clearAll() { setNotifs(prev=>prev.filter(n=>String(n.to)!==String(myId))); }
-
-  function handleNotifTap(n) {
-    // Navigate to relevant tab
-    // Admin uses "requests" tab, staff uses "request" tab
-    let dest = NOTIF_NAV[n.type];
-    if (dest==="request" && isAdmin) dest="requests";
-    if (dest && onNavigate) onNavigate(dest);
+  const mine = n => String(n.to)===String(myId);
+  // 開いている間は未読の印を見せ、閉じたときに既読にする
+  function close() { setOpen(false); if (unread) setNotifs(prev=>prev.map(n=>mine(n)&&!n.read?{...n,read:true}:n)); }
+  function clearAll() { setNotifs(prev=>prev.filter(n=>!mine(n))); }
+  function tap(n) {
+    const dest = NOTIF_NAV[n.type];
     setOpen(false);
-    // Mark this one read
-    setNotifs(prev=>prev.map(x=>x.id===n.id?{...x,read:true}:x));
+    setNotifs(prev=>prev.map(x=>mine(x)&&!x.read?{...x,read:true}:x));
+    if (dest && onNavigate) onNavigate(dest);
   }
-
-  const typeIcon = {chat:"💬", sos:"🆘", submitted:"📅", confirmed:"✅", unlock:"🔓"};
-  const typeBg   = {chat:"#EEF0FF", sos:C.redBg, submitted:C.greenBg, confirmed:C.amberBg, unlock:"#FFF7ED"};
-  const typeColor= {chat:C.nightAcc, sos:C.red, submitted:C.green, confirmed:C.amber, unlock:"#C2410C"};
-
   return (
-    <div ref={wrapRef} style={{position:"relative"}}>
-      <button onClick={toggleOpen}
-        style={{...pillStyle,background:open?`${C.caramel}20`:"transparent",
-          border:`1px solid ${open?C.caramel:C.latte}`,color:open?C.mocha:C.g500,position:"relative"}}>
-        🔔{unread>0&&<Badge>{unread}</Badge>}
-      </button>
-      {open&&(
-        <div style={{position:"absolute",right:0,top:"calc(100% + 6px)",width:300,
-          background:"#fff",borderRadius:16,boxShadow:"0 8px 32px rgba(44,24,16,0.2)",
-          border:`1px solid ${C.latte}`,zIndex:50,overflow:"hidden"}}>
-          <div style={{padding:"11px 14px",background:C.paper,display:"flex",alignItems:"center",
-            justifyContent:"space-between",borderBottom:`1px solid ${C.latte}`}}>
-            <span style={{fontWeight:700,fontSize:13,fontFamily:SANS,color:C.espresso}}>🔔 通知</span>
-            <div style={{display:"flex",gap:8}}>
-              <button onClick={markAll} style={{fontSize:11,color:C.nightAcc,background:"none",
-                border:"none",cursor:"pointer",fontFamily:SANS}}>すべて既読</button>
-              <button onClick={clearAll} style={{fontSize:11,color:C.g400,background:"none",
-                border:"none",cursor:"pointer",fontFamily:SANS}}>すべて消去</button>
-            </div>
-          </div>
-          <div style={{maxHeight:340,overflowY:"auto"}}>
-            {myNotifs.length===0&&<EmptyMsg>通知はありません</EmptyMsg>}
-            {myNotifs.map(n=>{
-              const dest = NOTIF_NAV[n.type];
-              const ic   = typeIcon[n.type]||"🔔";
-              const bg   = typeBg[n.type]||"#fff";
-              const col  = typeColor[n.type]||C.espresso;
-              return (
-                <div key={n.id}
-                  onClick={()=>handleNotifTap(n)}
-                  style={{padding:"11px 14px",borderBottom:`1px solid ${C.latte}`,
-                    background:n.read?"#fff":"#FDFAF5",
-                    cursor:dest?"pointer":"default",
-                    display:"flex",gap:10,alignItems:"flex-start",
-                    transition:"background 0.12s"}}>
-                  {/* type icon badge */}
-                  <div style={{width:30,height:30,borderRadius:"50%",background:bg,
-                    color:col,display:"flex",alignItems:"center",justifyContent:"center",
-                    fontSize:14,flexShrink:0,marginTop:1}}>{ic}</div>
-                  <div style={{flex:1}}>
-                    <div style={{fontSize:13,fontFamily:SANS,color:C.espresso,lineHeight:1.5}}>
-                      {n.text}
-                    </div>
-                    <div style={{display:"flex",alignItems:"center",gap:6,marginTop:3}}>
-                      <span style={{fontSize:10,color:C.g400,fontFamily:SANS}}>{n.ts}</span>
-                      {dest&&<span style={{fontSize:10,color:col,fontFamily:SANS,fontWeight:600}}>
-                        タップして移動 →
-                      </span>}
-                    </div>
-                  </div>
-                  {!n.read&&<div style={{width:7,height:7,borderRadius:"50%",
-                    background:C.caramel,flexShrink:0,marginTop:4}}/>}
-                </div>
-              );
-            })}
-          </div>
-          {onSettings && (
-            <button onClick={()=>{ setOpen(false); onSettings(); }}
-              style={{width:"100%",padding:"11px 14px",border:"none",borderTop:`1px solid ${C.latte}`,background:C.paper,
-                color:C.mocha,fontSize:12,fontWeight:700,cursor:"pointer",fontFamily:SANS,textAlign:"left"}}>
-              ⚙️ 通知の受け取り設定 →
+    <>
+      <HeaderIconBtn icon="bell" label={`通知${unread?`（未読${unread}件）`:""}`} onClick={()=>setOpen(true)} badge={unread}/>
+      <Sheet open={open} onClose={close} title="通知"
+        footer={<>
+          {onSettings && <Btn variant="outline" onClick={()=>{ close(); onSettings(); }} style={{flex:1,fontSize:13}}><Icon name="settings" size={17}/>受け取り設定</Btn>}
+          <Btn variant="outline" onClick={clearAll} disabled={myNotifs.length===0} style={{flex:1,fontSize:13,color:C.g600}}><Icon name="trash" size={17}/>すべて消去</Btn>
+        </>}>
+        {myNotifs.length===0 && <EmptyMsg style={{padding:"36px 0"}}>新しい通知はありません</EmptyMsg>}
+        {myNotifs.map(n=>{
+          const meta = NOTIF_META[n.type] || {icon:"bell",color:C.g500,bg:C.paper};
+          return (
+            <button key={n.id} onClick={()=>tap(n)}
+              style={{display:"flex",gap:12,alignItems:"flex-start",width:"100%",padding:"12px 2px",border:"none",
+                borderBottom:`1px solid ${C.g100}`,background:"none",cursor:"pointer",textAlign:"left",fontFamily:SANS}}>
+              <span style={{width:36,height:36,borderRadius:12,background:meta.bg,color:meta.color,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+                <Icon name={meta.icon} size={19}/>
+              </span>
+              <span style={{flex:1,minWidth:0}}>
+                <span style={{display:"block",fontSize:14,lineHeight:1.55,color:C.espresso,fontWeight:n.read?400:700}}>{stripEmoji(n.text)}</span>
+                <span style={{display:"block",fontSize:11.5,color:C.g400,marginTop:2}}>{notifWhen(n)}</span>
+              </span>
+              {!n.read && <span aria-label="未読" style={{width:8,height:8,borderRadius:"50%",background:C.red,marginTop:7,flexShrink:0}}/>}
             </button>
-          )}
-        </div>
-      )}
-    </div>
+          );
+        })}
+      </Sheet>
+    </>
   );
 }
 
@@ -4389,19 +4814,18 @@ function NotifBell({ myId, notifs, setNotifs, onNavigate, isAdmin, onSettings })
 const pageStyle = {
   maxWidth:480, width:"100%", margin:"0 auto",
   minHeight:"100vh", background:C.cream,
-  fontFamily:SANS, paddingBottom:80,
-  overflowX:"clip", position:"relative",
+  fontFamily:SANS, paddingBottom:"calc(84px + env(safe-area-inset-bottom))",
+  overflowX:"clip", position:"relative", color:C.espresso,
 };
 const topBarStyle = {background:"#fff",borderBottom:`1px solid ${C.latte}`,padding:"11px 16px",
-  display:"flex",justifyContent:"space-between",alignItems:"center",position:"sticky",top:0,zIndex:10,
-  boxShadow:"0 1px 8px rgba(44,24,16,0.06)"};
+  display:"flex",justifyContent:"space-between",alignItems:"center",position:"sticky",top:0,zIndex:10};
 const pillStyle = {borderRadius:20,padding:"5px 12px",cursor:"pointer",fontFamily:SANS,fontSize:12,
   display:"flex",alignItems:"center",gap:4};
 const ghostBtn = {background:"none",border:`1px solid ${C.latte}`,borderRadius:10,padding:"6px 12px",
   fontSize:12,cursor:"pointer",fontFamily:SANS,color:C.g500};
-const selectSt = {width:"100%",padding:"10px 12px",borderRadius:10,border:`1px solid ${C.latte}`,
-  fontSize:16,background:"#fff",color:C.espresso,fontFamily:SANS,outline:"none",appearance:"none",
-  backgroundImage:`url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath fill='%236B3D2E' d='M6 8L0 0h12z'/%3E%3C/svg%3E")`,
-  backgroundRepeat:"no-repeat",backgroundPosition:"right 10px center"};
-const inputSt = {padding:"10px 14px",borderRadius:10,border:`1px solid ${C.latte}`,
+const selectSt = {width:"100%",minHeight:46,padding:"10px 34px 10px 12px",borderRadius:12,border:`1px solid ${C.latte}`,
+  fontSize:16,background:"#fff",color:C.espresso,fontFamily:SANS,outline:"none",appearance:"none",WebkitAppearance:"none",
+  backgroundImage:`url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='8' viewBox='0 0 12 8'%3E%3Cpath d='M1 1.5l5 5 5-5' fill='none' stroke='%234A4540' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E")`,
+  backgroundRepeat:"no-repeat",backgroundPosition:"right 12px center"};
+const inputSt = {minHeight:46,padding:"10px 14px",borderRadius:12,border:`1px solid ${C.latte}`,
   fontSize:16,background:"#fff",color:C.espresso,fontFamily:SANS,outline:"none"};
