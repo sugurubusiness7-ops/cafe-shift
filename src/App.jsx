@@ -608,6 +608,28 @@ function CafeApp() {
       :focus-visible { outline: 2px solid #B0712C; outline-offset: 2px; }
       input:focus, select:focus, textarea:focus { border-color: #2A201B !important; box-shadow: 0 0 0 3px rgba(42,32,27,0.08); }
       @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+      /* ── パソコン・タブレット横向き（幅960px以上）：左にメニュー、中央に広い作業エリア ── */
+      .cafe-sidebar { display: none; }
+      .cafe-cols > .cafe-col { min-width: 0; }
+      @media (min-width: 960px) {
+        .cafe-tabbar { display: none !important; }
+        .cafe-sidebar { display: flex !important; }
+        .cafe-page { max-width: none !important; margin: 0 0 0 248px !important; width: auto !important; padding-bottom: 48px !important; }
+        .cafe-header-inner { max-width: 1160px; margin: 0 auto; height: 68px !important; padding: 0 32px !important; }
+        .cafe-header-inner .cafe-title { font-size: 21px !important; }
+        .cafe-content { max-width: 1160px; margin: 0 auto; padding: 8px 16px 0; }
+        .cafe-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 0 20px; align-items: start; }
+        .cafe-sheet-wrap { align-items: center !important; padding: 24px; }
+        .cafe-sheet { border-radius: 20px !important; max-width: 560px !important; box-shadow: 0 24px 64px rgba(20,14,10,0.25); }
+        .cafe-sheet .cafe-grab { display: none; }
+        .cafe-composer { bottom: 0 !important; }
+        .cafe-auth { min-height: auto !important; margin: 7vh auto 40px !important; background: #fff; border: 1px solid #E6E4E0;
+          border-radius: 24px; padding: 36px 40px 32px !important; box-shadow: 0 12px 40px rgba(42,32,27,0.07); max-width: 460px !important; }
+        .cafe-grid-wrap { max-height: calc(100vh - 220px) !important; }
+      }
+      @media (hover: hover) {
+        .cafe-sidebar button:hover { background: #F1F0ED; }
+      }
     `;
     if (!document.getElementById("cafe-shift-global")) document.head.appendChild(style);
     return () => {}; // keep styles on unmount (app lifetime)
@@ -1016,9 +1038,10 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
 
   return (
     <div onClick={e=>{ if(e.target===e.currentTarget) onClose(false); }}
+      className="cafe-sheet-wrap"
       style={{position:"fixed",inset:0,background:"rgba(20,14,10,0.45)",zIndex:10002,display:"flex",
       alignItems:"flex-end",justifyContent:"center",fontFamily:SANS}}>
-      <div role="dialog" aria-modal="true" aria-label="通知の設定"
+      <div role="dialog" aria-modal="true" aria-label="通知の設定" className="cafe-sheet"
         style={{background:"#fff",borderRadius:"22px 22px 0 0",width:"100%",maxWidth:480,maxHeight:"90vh",
         overflowY:"auto",padding:"10px 20px calc(env(safe-area-inset-bottom) + 18px)",animation:"sheetIn .22s ease-out"}}>
         <style>{`@keyframes sheetIn{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}`}</style>
@@ -1286,7 +1309,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
   return (
     <div style={{position:"fixed",inset:0,background:step==="select"?C.cream:"#fff",fontFamily:SANS,overflowY:"auto",
       WebkitOverflowScrolling:"touch"}}>
-      <div style={{width:"100%",maxWidth:420,margin:"0 auto",minHeight:"100%",boxSizing:"border-box",display:"flex",flexDirection:"column",
+      <div className="cafe-auth" style={{width:"100%",maxWidth:420,margin:"0 auto",minHeight:"100%",boxSizing:"border-box",display:"flex",flexDirection:"column",
         padding:"calc(env(safe-area-inset-top) + 20px) 20px calc(env(safe-area-inset-bottom) + 20px)"}}>
       <div style={{flex:1}}>
 
@@ -1626,7 +1649,7 @@ function SetupDoneScreen({ user, summary, onOk }) {
   const [confirmed, setConfirmed] = useState(false);
   return (
     <div style={{position:"fixed",inset:0,background:"#fff",fontFamily:SANS,overflowY:"auto"}}>
-      <div style={{maxWidth:420,margin:"0 auto",padding:"calc(env(safe-area-inset-top) + 32px) 20px calc(env(safe-area-inset-bottom) + 24px)"}}>
+      <div className="cafe-auth" style={{maxWidth:420,margin:"0 auto",padding:"calc(env(safe-area-inset-top) + 32px) 20px calc(env(safe-area-inset-bottom) + 24px)"}}>
         <span style={{width:56,height:56,borderRadius:16,background:C.greenBg,display:"flex",alignItems:"center",justifyContent:"center"}}>
           <Icon name="checkCircle" size={30} color={C.green}/></span>
         <h2 style={{fontSize:24,fontWeight:800,color:C.espresso,margin:"16px 0 6px"}}>登録が完了しました</h2>
@@ -1791,7 +1814,7 @@ function StaffApp({ user, ctx }) {
   const TAB_TITLES = { home:"ホーム", calendar:"希望提出", confirmed:"確定シフト", request:"交代・申請", chat:"チャット" };
   return (
     <>
-    <div style={pageStyle}>
+    <div style={pageStyle} className="cafe-page">
       {ctx.testMode && <TestModeStrip/>}
       <AppHeader
         title={TAB_TITLES[tab]}
@@ -1802,6 +1825,7 @@ function StaffApp({ user, ctx }) {
           <AccountMenu onLogout={logout} onNotif={ctx.openNotifGuide} testMode={ctx.testMode} setTestMode={ctx.setTestMode}/>
         </>}/>
 
+      <div className="cafe-content">
       {myHelps.length>0 && tab!=="chat" && (
         <button onClick={()=>setTab("chat")}
           style={{display:"flex",alignItems:"center",gap:12,width:"calc(100% - 32px)",margin:"12px 16px 0",padding:"12px 14px",borderRadius:14,
@@ -1822,8 +1846,9 @@ function StaffApp({ user, ctx }) {
       {tab==="request"   && <SwapCenter user={user} ctx={ctx}/>}
       {tab==="request"   && <StaffRequestView user={user} ctx={ctx} acceptConfirm={acceptConfirm} setAcceptConfirm={setAcceptConfirm} declineConfirm={declineConfirm} setDeclineConfirm={setDeclineConfirm}/>}
       {tab==="chat"      && <ChatHub ctx={ctx} me={user.id} meName={user.name}/>}
+      </div>
     </div>
-    <TabBar active={tab} onChange={setTab} tabs={[
+    <TabBar active={tab} onChange={setTab} who={user.name} role="staff" tabs={[
       {k:"home",      icon:"home",        label:"ホーム", badge:homeBadge},
       {k:"calendar",  icon:"calendar",    label:"希望提出"},
       {k:"confirmed", icon:"checkCircle", label:"確定シフト"},
@@ -2277,7 +2302,7 @@ function AdminApp({ ctx }) {
 
   return (
     <>
-    <div style={pageStyle}>
+    <div style={pageStyle} className="cafe-page">
       {ctx.testMode && <TestModeStrip/>}
       <AppHeader
         title={TITLES[tab]}
@@ -2289,17 +2314,24 @@ function AdminApp({ ctx }) {
           <NotifBell myId={0} notifs={ctx.notifs} setNotifs={ctx.setNotifs} onNavigate={nav} isAdmin onSettings={ctx.openNotifGuide}/>
           <AccountMenu onLogout={ctx.logout} onNotif={ctx.openNotifGuide} testMode={ctx.testMode} setTestMode={ctx.setTestMode}/>
         </>}/>
+      <div className="cafe-content">
       {tab==="home" && <NotifOffBanner onOpen={ctx.openNotifGuide}/>}
 
       {tab==="home" && <>
-        <AdminToday ctx={ctx}/>
-        <SwapApprovals ctx={ctx}/>
-        {reqTodo>0 && <AdminRequestsView ctx={ctx} embedded/>}
-        <OpenShiftAdmin ctx={ctx}/>
-        <OfferStatus ctx={ctx}/>
-        <ShortageList ctx={ctx} onRecruit={x=>setRecruit(x)}/>
-        <AnnounceAdmin ctx={ctx}/>
-        <SwapLog ctx={ctx}/>
+        <div className="cafe-cols">
+          <div className="cafe-col">
+            <AdminToday ctx={ctx}/>
+            <SwapApprovals ctx={ctx}/>
+            {reqTodo>0 && <AdminRequestsView ctx={ctx} embedded/>}
+            <OpenShiftAdmin ctx={ctx}/>
+            <OfferStatus ctx={ctx}/>
+          </div>
+          <div className="cafe-col">
+            <ShortageList ctx={ctx} onRecruit={x=>setRecruit(x)}/>
+            <AnnounceAdmin ctx={ctx}/>
+            <SwapLog ctx={ctx}/>
+          </div>
+        </div>
         <AdminOverview ctx={ctx}/>
         <AddShiftSheet open={!!recruit} ctx={ctx} defaultDate={recruit&&recruit.ds} defaultSess={recruit&&recruit.sess} defaultHow="open" onClose={()=>setRecruit(null)}/>
       </>}
@@ -2327,8 +2359,9 @@ function AdminApp({ ctx }) {
       {tab==="more" && sub==="night"    && <NightSettings ctx={ctx}/>}
       {tab==="more" && sub==="deadline" && <DeadlineSettings ctx={ctx}/>}
       {tab==="more" && sub==="settings" && <AdminSettings ctx={ctx}/>}
+      </div>
     </div>
-    <TabBar active={tab} onChange={go} tabs={[
+    <TabBar active={tab} onChange={go} who="管理者" role="admin" tabs={[
       {k:"home",      icon:"home",        label:"ホーム",   badge:todo},
       {k:"build",     icon:"table",       label:"シフト作成"},
       {k:"confirmed", icon:"checkCircle", label:"確定シフト"},
@@ -2996,7 +3029,7 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
   const th = { position:"sticky", top:0, zIndex:2, background:"#FAFAF8", padding:"8px 4px", fontSize:11,
                color:C.g600, fontFamily:SANS, fontWeight:700, borderBottom:`1px solid ${C.latte}`, textAlign:"center" };
   return (
-    <div style={{margin:"0 12px",border:`1px solid ${C.latte}`,borderRadius:16,overflow:"auto",
+    <div className="cafe-grid-wrap" style={{margin:"0 12px",border:`1px solid ${C.latte}`,borderRadius:16,overflow:"auto",
       maxHeight:"calc(100vh - 250px)",minHeight:180,background:"#fff",WebkitOverflowScrolling:"touch"}}>
       <table style={{borderCollapse:"separate",borderSpacing:0,minWidth:"100%"}}>
         <thead>
@@ -4727,7 +4760,7 @@ function ChatPane({ myId, toId, toName, messages, input, setInput, onSend, onCan
         })}
         <div ref={endRef}/>
       </div>
-      <div style={{position:"sticky",bottom:"calc(58px + env(safe-area-inset-bottom))",display:"flex",gap:8,alignItems:"flex-end",padding:"10px 12px",
+      <div className="cafe-composer" style={{position:"sticky",bottom:"calc(58px + env(safe-area-inset-bottom))",display:"flex",gap:8,alignItems:"flex-end",padding:"10px 12px",
         borderTop:`1px solid ${C.latte}`,background:"#fff"}}>
         <textarea rows={1} aria-label="メッセージ" placeholder="メッセージを入力"
           value={input} onChange={e=>setInput(e.target.value)} onKeyDown={onKeyDown}
@@ -4883,10 +4916,10 @@ function AppHeader({ title, sub, left, right }) {
     <header style={{position:"sticky",top:0,zIndex:30,background:"rgba(255,255,255,0.94)",
       backdropFilter:"saturate(180%) blur(12px)",WebkitBackdropFilter:"saturate(180%) blur(12px)",
       borderBottom:`1px solid ${C.latte}`,paddingTop:"env(safe-area-inset-top)"}}>
-      <div style={{height:56,display:"flex",alignItems:"center",gap:10,padding:"0 12px 0 16px"}}>
+      <div className="cafe-header-inner" style={{height:56,display:"flex",alignItems:"center",gap:10,padding:"0 12px 0 16px"}}>
         {left}
         <div style={{flex:1,minWidth:0}}>
-          <div style={{fontFamily:SANS,fontSize:17,fontWeight:700,color:C.espresso,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{title}</div>
+          <div className="cafe-title" style={{fontFamily:SANS,fontSize:17,fontWeight:700,color:C.espresso,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{title}</div>
           {sub && <div style={{fontFamily:SANS,fontSize:11,color:C.g500,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{sub}</div>}
         </div>
         <div style={{display:"flex",alignItems:"center",gap:4}}>{right}</div>
@@ -4903,9 +4936,10 @@ function HeaderIconBtn({ icon, label, onClick, badge, active }) {
     </button>
   );
 }
-function TabBar({ tabs, active, onChange }) {
+function TabBar({ tabs, active, onChange, who, role }) {
   return (
-    <nav aria-label="メインメニュー" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:40,background:"rgba(255,255,255,0.97)",
+    <>
+    <nav aria-label="メインメニュー" className="cafe-tabbar" style={{position:"fixed",left:0,right:0,bottom:0,zIndex:40,background:"rgba(255,255,255,0.97)",
       backdropFilter:"saturate(180%) blur(12px)",WebkitBackdropFilter:"saturate(180%) blur(12px)",
       borderTop:`1px solid ${C.latte}`,paddingBottom:"env(safe-area-inset-bottom)"}}>
       <div style={{maxWidth:480,margin:"0 auto",display:"flex"}}>
@@ -4925,6 +4959,39 @@ function TabBar({ tabs, active, onChange }) {
         })}
       </div>
     </nav>
+    {/* パソコンでは左側のメニュー */}
+    <aside className="cafe-sidebar" aria-label="メインメニュー" style={{position:"fixed",left:0,top:0,bottom:0,width:248,zIndex:40,background:"#fff",
+      borderRight:`1px solid ${C.latte}`,flexDirection:"column",padding:"20px 14px",boxSizing:"border-box",fontFamily:SANS}}>
+      <div style={{display:"flex",alignItems:"center",gap:10,padding:"4px 8px 22px"}}>
+        <span style={{width:38,height:38,borderRadius:11,background:C.espresso,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}>
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#fff" strokeWidth="1.7" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M4 9h12v5a5 5 0 0 1-5 5H9a5 5 0 0 1-5-5V9z"/><path d="M16 10h1.5a2.5 2.5 0 0 1 0 5H16"/><path d="M8 3c0 1.2 1 1.4 1 2.6M12 3c0 1.2 1 1.4 1 2.6"/>
+          </svg></span>
+        <span>
+          <span style={{display:"block",fontFamily:BRAND,fontSize:20,fontWeight:600,color:C.espresso,lineHeight:1.1}}>Café Shift</span>
+          <span style={{display:"block",fontSize:12,color:C.g500,marginTop:2}}>{role==="admin"?"管理者メニュー":"スタッフメニュー"}</span>
+        </span>
+      </div>
+      <nav style={{display:"flex",flexDirection:"column",gap:2}}>
+        {tabs.map(t => {
+          const on = active === t.k;
+          return (
+            <button key={t.k} onClick={()=>onChange(t.k)} aria-current={on?"page":undefined}
+              style={{display:"flex",alignItems:"center",gap:12,height:46,padding:"0 12px",borderRadius:12,border:"none",cursor:"pointer",
+                background:on?C.paper:"transparent",color:on?C.espresso:C.g600,fontFamily:SANS,fontSize:15,fontWeight:on?700:500,textAlign:"left"}}>
+              <Icon name={t.icon} size={21} stroke={on?2.1:1.7}/>
+              <span style={{flex:1}}>{t.label}</span>
+              {t.badge > 0 && <Badge>{t.badge}</Badge>}
+            </button>
+          );
+        })}
+      </nav>
+      <div style={{marginTop:"auto",display:"flex",alignItems:"center",gap:10,padding:"12px 8px 0",borderTop:`1px solid ${C.g100}`}}>
+        <Avatar name={who||""} idx={0} size={32}/>
+        <span style={{fontSize:14,fontWeight:600,color:C.espresso,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{who}</span>
+      </div>
+    </aside>
+    </>
   );
 }
 // 下から出るシート（確認・編集用）
@@ -4933,12 +5000,13 @@ function Sheet({ open, onClose, title, children, footer }) {
   // ヘッダー（背景ぼかし）の中から開いても画面全体に表示されるよう body 直下に描画
   return createPortal(
     <div onClick={e=>{ if(e.target===e.currentTarget) onClose&&onClose(); }}
+      className="cafe-sheet-wrap"
       style={{position:"fixed",inset:0,zIndex:9000,background:"rgba(20,14,10,0.45)",display:"flex",alignItems:"flex-end",justifyContent:"center"}}>
-      <div role="dialog" aria-modal="true" aria-label={title}
+      <div role="dialog" aria-modal="true" aria-label={title} className="cafe-sheet"
         style={{background:"#fff",width:"100%",maxWidth:480,borderRadius:"20px 20px 0 0",maxHeight:"88vh",display:"flex",flexDirection:"column",
           paddingBottom:"env(safe-area-inset-bottom)",animation:"sheetIn .22s ease-out"}}>
         <style>{`@keyframes sheetIn{from{transform:translateY(40px);opacity:.4}to{transform:none;opacity:1}}`}</style>
-        <div style={{width:36,height:4,borderRadius:2,background:C.g200,margin:"8px auto 0"}}/>
+        <div className="cafe-grab" style={{width:36,height:4,borderRadius:2,background:C.g200,margin:"8px auto 0"}}/>
         <div style={{display:"flex",alignItems:"center",padding:"10px 12px 6px 20px"}}>
           <div style={{flex:1,fontFamily:SANS,fontSize:17,fontWeight:700,color:C.espresso}}>{title}</div>
           {onClose && <button aria-label="閉じる" onClick={onClose} style={{width:40,height:40,border:"none",background:"none",color:C.g500,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center"}}><Icon name="x"/></button>}
@@ -5312,7 +5380,7 @@ function ConfirmedTable({ ctx, staffView, userId, dates, onCell }) {
   }));
   if (dates.length === 0) return <EmptyMsg>この月の確定シフトはまだありません。</EmptyMsg>;
   return (<>
-    <div style={{margin:"0 12px",border:`1px solid ${C.latte}`,borderRadius:16,overflow:"auto",maxHeight:"calc(100vh - 260px)",minHeight:160,background:"#fff",WebkitOverflowScrolling:"touch"}}>
+    <div className="cafe-grid-wrap" style={{margin:"0 12px",border:`1px solid ${C.latte}`,borderRadius:16,overflow:"auto",maxHeight:"calc(100vh - 260px)",minHeight:160,background:"#fff",WebkitOverflowScrolling:"touch"}}>
       <table style={{borderCollapse:"separate",borderSpacing:0,minWidth:"100%"}}>
         <thead><tr>
           <th style={{...th,left:0,zIndex:4,minWidth:62,textAlign:"left",paddingLeft:12}}>日付</th>
@@ -5628,6 +5696,7 @@ function StaffHome({ user, ctx, go }) {
   return (
     <div style={{paddingBottom:8}}>
       <NotifOffBanner onOpen={ctx.openNotifGuide}/>
+      <div className="cafe-cols"><div className="cafe-col">
       <AnnounceBanner user={user} ctx={ctx}/>
       <OfferInbox user={user} ctx={ctx}/>
 
@@ -5667,12 +5736,20 @@ function StaffHome({ user, ctx, go }) {
         </button>
       </div>
 
-      {todos.length > 0 && (
+      </div><div className="cafe-col">
+      {todos.length > 0 ? (
         <div style={{padding:"0 16px"}}>
           <SectionLabel>やること</SectionLabel>
           <div style={{...cardSt,overflow:"hidden"}}><div style={{marginTop:-1}}>{todos}</div></div>
         </div>
+      ) : (
+        <div style={{padding:"0 16px"}}>
+          <SectionLabel>やること</SectionLabel>
+          <div style={{...cardSt,padding:"16px",display:"flex",alignItems:"center",gap:10,fontSize:14,color:C.g500}}>
+            <Icon name="checkCircle" size={20} color={C.green}/>今やることはありません</div>
+        </div>
       )}
+      </div></div>
     </div>
   );
 }
@@ -6415,6 +6492,7 @@ function StoreGate() {
 
   const wrap = { position:"fixed",inset:0,background:C.cream,fontFamily:SANS,overflowY:"auto" };
   const inner = { maxWidth:420,margin:"0 auto",padding:"calc(env(safe-area-inset-top) + 28px) 20px calc(env(safe-area-inset-bottom) + 24px)" };
+  const innerCls = "cafe-auth";
   const pinInput = (val, set, label) => (
     <label style={{display:"block",fontSize:13,color:C.g500,marginTop:12}}>{label}
       <input type="password" inputMode="numeric" autoComplete="off" maxLength={4} value={val}
@@ -6423,7 +6501,7 @@ function StoreGate() {
     </label>
   );
   return (
-    <div style={wrap}><div style={inner}>
+    <div style={wrap}><div style={inner} className={innerCls}>
       <div style={{display:"flex",alignItems:"center",gap:12,margin:"8px 4px 28px"}}>
         <div style={{width:48,height:48,borderRadius:14,background:C.espresso,display:"flex",alignItems:"center",justifyContent:"center"}}>
           <Icon name="lock" size={24} color="#fff"/></div>
