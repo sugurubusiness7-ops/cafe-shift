@@ -1754,27 +1754,9 @@ function StaffApp({ user, ctx }) {
           // Execute accept logic here (lifted from StaffRequestView)
           const sr=acceptConfirm;
           setAcceptConfirm(null);
-          const {subReqs,setSubReqs,confirmed,setConfirmed}=ctx; const mk=sr.dateStr.slice(0,7);
-          setSubReqs(prev=>prev.map(r=>r.id===sr.id?{...r,status:"accepted",acceptedBy:user.id,acceptedByName:user.name}:r));
-          setConfirmed(prev=>{
-            const c=JSON.parse(JSON.stringify(prev));
-            const sess=c[mk]?.[sr.dateStr]?.[sr.session];
-            if(sess){
-              const filtered=sess.filter(e=>String(e.staffId)!==String(sr.fromStaffId));
-              if(!filtered.find(e=>String(e.staffId)===String(user.id))){
-                filtered.push({staffId:user.id,name:user.name,start:sr.origEntry?.start||"OP",end:sr.origEntry?.end||"CL",
-                  swap:{kind:"代理",from:sr.fromName,to:user.name,at:Date.now()}});
-              }
-              c[mk][sr.dateStr][sr.session]=filtered;
-            }
-            return c;
-          });
-          setSubReqs(prev=>prev.map(r=>
-            r.id!==sr.id&&r.dateStr===sr.dateStr&&r.session===sr.session&&r.status==="open"
-              ?{...r,status:"cancelled"}:r
-          ));
-          ctx.pushNotif(String(sr.fromStaffId),"subreq",`✅ ${user.name}が${fmtDs(sr.dateStr)}の代理を引き受けました`);
-          ctx.pushNotif("0","subreq",`✅ ${user.name}が${fmtDs(sr.dateStr)}の代理→シフト自動更新済み`);
+          ctx.setSubReqs(prev=>prev.map(r=>r.id===sr.id?{...r,status:"awaiting_admin",acceptedBy:user.id,acceptedByName:user.name,acceptedAt:Date.now()}:r));
+          ctx.pushNotif(String(sr.fromStaffId),"subreq",`${user.name}さんが${fmtDs(sr.dateStr)}の代理を引き受けました。管理者の承認待ちです`);
+          ctx.pushNotif("0","subreq",`【承認待ち】代理：${sr.fromName} → ${user.name}（${fmtDs(sr.dateStr)}${sr.session==="night"?"夜":"昼"}）理由：${sr.reason||"なし"}`);
         }}
       />
     )}
@@ -2182,9 +2164,14 @@ function AdminApp({ ctx }) {
   const { messages } = ctx;
   const unread = messages.filter(m => String(m.to)==="0" && !m.read && !m.cancelled).length;
   // 管理者の対応待ち（欠勤申請・変更申請・延長依頼への返答）
-  const todo = (ctx.absences||[]).filter(a=>a.status==="pending").length
+  const reqTodo = (ctx.absences||[]).filter(a=>a.status==="pending").length
              + (ctx.changeReqs||[]).filter(r=>r.status==="pending").length
              + (ctx.extReqs||[]).filter(e=>["accepted","countered","rejected"].includes(e.status)).length;
+  const todo = (ctx.absences||[]).filter(a=>a.status==="pending").length
+             + (ctx.changeReqs||[]).filter(r=>r.status==="pending").length
+             + (ctx.extReqs||[]).filter(e=>["accepted","countered","rejected"].includes(e.status)).length
+             + asArr(ctx.swapReqs).filter(r=>r.status==="awaiting_admin").length
+             + asArr(ctx.subReqs).filter(r=>r.status==="awaiting_admin").length;
   const go = (k) => { setSub(null); setTab(k); };
   // 通知からの移動先（旧タブ名にも対応）
   const nav = (k) => {
@@ -2216,7 +2203,8 @@ function AdminApp({ ctx }) {
       <NotifOffBanner onOpen={ctx.openNotifGuide}/>
 
       {tab==="home" && <>
-        {todo>0 && <AdminRequestsView ctx={ctx} embedded/>}
+        <SwapApprovals ctx={ctx}/>
+        {reqTodo>0 && <AdminRequestsView ctx={ctx} embedded/>}
         <SwapLog ctx={ctx}/>
         <AdminOverview ctx={ctx}/>
       </>}
@@ -3514,7 +3502,7 @@ function SubAcceptModal({ sr, user, ctx, onCancel, onConfirm }) {
         </div>
         <div style={{background:"#F0FDF4",borderRadius:12,padding:"10px 14px",marginBottom:20,
           border:`1px solid ${C.greenLight}`,fontSize:13,color:C.green,fontFamily:SANS}}>
-          承認すると確定シフトに自動反映されます
+          引き受けると管理者に承認を依頼します。承認されると確定シフトに反映されます
         </div>
         <div style={{display:"flex",gap:10}}>
           <button onClick={onCancel}
@@ -3526,7 +3514,7 @@ function SubAcceptModal({ sr, user, ctx, onCancel, onConfirm }) {
             style={{flex:2,padding:"13px",borderRadius:12,border:"none",
               background:`${C.espresso}`,
               color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>
-            承認する
+            引き受ける
           </button>
         </div>
       </div>
@@ -3555,7 +3543,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
   // 代理申請済み（open/allDeclined/absenceSent）のシフトは除外
   const activeSubDates = new Set(
     (subReqs||[])
-      .filter(r=>String(r.fromStaffId)===String(user.id)&&["open","allDeclined","absenceSent"].includes(r.status))
+      .filter(r=>String(r.fromStaffId)===String(user.id)&&["open","allDeclined","absenceSent","awaiting_admin"].includes(r.status))
       .map(r=>`${r.dateStr}_${r.session}`)
   );
   const myShifts = Object.entries(myConfirmed).flatMap(([dateStr,sessions])=>{
@@ -3663,35 +3651,9 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
 
   function acceptSubReq(sr) {
     setAcceptConfirm(null);
-    // Accept the substitute request
-    const newStatus = {status:"accepted",acceptedBy:user.id,acceptedByName:user.name};
-    setSubReqs(prev=>prev.map(r=>r.id===sr.id ? {...r,...newStatus} : r));
-    // Auto-update confirmed shift: remove absentee, add me
-    setConfirmed(prev=>{
-      const c=JSON.parse(JSON.stringify(prev));
-      const mk=sr.dateStr.slice(0,7);
-      const sess=c[mk]?.[sr.dateStr]?.[sr.session];
-      if(sess){
-        // Remove original absentee
-        const filtered=sess.filter(e=>String(e.staffId)!==String(sr.fromStaffId));
-        // Add me if not already there
-        if(!filtered.find(e=>String(e.staffId)===String(user.id))){
-          filtered.push({staffId:user.id,name:user.name,
-            start:sr.origEntry?.start||"OP",end:sr.origEntry?.end||"CL",
-            swap:{kind:"代理",from:sr.fromName,to:user.name,at:Date.now()}});
-        }
-        c[mk][sr.dateStr][sr.session]=filtered;
-      }
-      return c;
-    });
-    // Delete ALL other open sub requests for the same slot (cancel them)
-    setSubReqs(prev=>prev.map(r=>
-      r.id!==sr.id && r.dateStr===sr.dateStr && r.session===sr.session && r.status==="open"
-        ? {...r,status:"cancelled"} : r
-    ));
-    // Notify original absentee and admin
-    ctx.pushNotif(String(sr.fromStaffId),"subreq",`✅ ${user.name}が${fmtDs(sr.dateStr)}の代理を引き受けました`);
-    ctx.pushNotif("0","subreq",`✅ ${user.name}が${fmtDs(sr.dateStr)}の代理→シフト自動更新済み`);
+    setSubReqs(prev=>prev.map(r=>r.id===sr.id ? {...r,status:"awaiting_admin",acceptedBy:user.id,acceptedByName:user.name,acceptedAt:Date.now()} : r));
+    ctx.pushNotif(String(sr.fromStaffId),"subreq",`${user.name}さんが${fmtDs(sr.dateStr)}の代理を引き受けました。管理者の承認待ちです`);
+    ctx.pushNotif("0","subreq",`【承認待ち】代理：${sr.fromName} → ${user.name}（${fmtDs(sr.dateStr)}${sr.session==="night"?"夜":"昼"}）理由：${sr.reason||"なし"}`);
   }
 
   function acceptExtReq(er) {
@@ -3849,7 +3811,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
               )}
               {sentInfo.type==="sub"&&(
                 <div style={{fontSize:12,color:C.g500,fontFamily:SANS,marginTop:4}}>
-                  他のスタッフに通知しました。誰かが引き受けるとシフトが自動更新されます。
+                  他のスタッフに通知しました。誰かが引き受け、管理者が承認するとシフトが更新されます。
                 </div>
               )}
               <button onClick={()=>setSentInfo(null)}
@@ -3874,7 +3836,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
           {type==="sub"&&(
             <div style={{background:C.amberBg,borderRadius:8,padding:"8px 12px",marginBottom:10,
               fontSize:12,color:C.amber,fontFamily:SANS}}>
-              欠勤する代わりに、他のスタッフに代理を自動募集します。誰かが引き受けた時点でシフトが更新されます。
+              他のスタッフに代理を募集します。誰かが引き受けたあと、管理者が承認するとシフトが更新されます。
             </div>
           )}
           <div style={{marginBottom:10}}>
@@ -3936,11 +3898,12 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
           })()}
           <div style={{marginBottom:12}}>
             <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>
-              {type==="sub"?"欠勤理由":"理由"}
+              理由・メモ（必須）
             </div>
-            <input style={{...inputSt,width:"100%",boxSizing:"border-box"}}
-              placeholder={type==="sub"?"例：体調不良のため代理をお願いします":type==="extend"?"例：閉店作業があるため":"例：用事があります"}
+            <textarea rows={2} aria-label="理由・メモ" style={{...inputSt,width:"100%",boxSizing:"border-box",minHeight:64,resize:"vertical",fontSize:15,lineHeight:1.5}}
+              placeholder={type==="sub"?"例：体調不良のため代理をお願いします":type==="extend"?"例：閉店作業があるため":"例：通院のため開始を遅らせたいです"}
               value={reason} onChange={e=>setReason(e.target.value)}/>
+            <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginTop:4}}>{type==="sub"?"他のスタッフと管理者に表示されます":"管理者に表示されます"}</div>
           </div>
 
           <Btn variant="primary" full onClick={submitRequest} disabled={!selKey||!reason.trim()}
@@ -3959,7 +3922,9 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 <span style={{fontWeight:700,fontSize:13,fontFamily:SANS,color:C.espresso,flex:1}}>
                   {fmtDs(sr.dateStr)}（{sr.session==="night"?"夜":"昼"}）代理募集
                 </span>
-                {sr.status==="accepted"?<span style={SBadge.green}>代理確定</span>
+                {sr.status==="awaiting_admin"?<span style={SBadge.amber}>管理者の承認待ち</span>
+                 :sr.status==="rejected"?<span style={SBadge.red}>承認されず</span>
+                 :sr.status==="accepted"?<span style={SBadge.green}>代理確定</span>
                   :sr.status==="cancelled"?<span style={SBadge.amber}>取消</span>
                   :sr.status==="allDeclined"?<span style={SBadge.red}>全員不可</span>
                   :sr.status==="absenceSent"?<span style={SBadge.amber}>欠勤申請済</span>
@@ -4068,30 +4033,20 @@ function AdminRequestsView({ ctx, embedded }) {
   function rejectExt(er) {
     setExtReqs(prev=>prev.map(e=>e.id===er.id?{...e,status:"confirmed"}:e));
   }
-  function approveAbsence(ab) {
-    setConfirmed(prev=>{
-      const c=JSON.parse(JSON.stringify(prev));
-      const sess=c[monthKey]?.[ab.dateStr]?.[ab.session];
-      if(sess)c[monthKey][ab.dateStr][ab.session]=sess.filter(e=>String(e.staffId)!==String(ab.staffId));
-      return c;
-    });
-    setAbsences(prev=>prev.map(a=>a.id===ab.id?{...a,status:"approved"}:a));
-    ctx.pushNotif(String(ab.staffId),"confirmed",`✅ ${fmtDs(ab.dateStr)} 欠勤が承認されました`);
+  function approveAbsence(ab, memo) {
+    editConfSlot(setConfirmed, ab.dateStr, ab.session, arr => arr.filter(e=>String(e.staffId)!==String(ab.staffId)));
+    setAbsences(prev=>prev.map(a=>a.id===ab.id?{...a,status:"approved",adminMemo:memo||""}:a));
+    ctx.pushNotif(String(ab.staffId),"confirmed",withMemo(`${fmtDs(ab.dateStr)} 欠勤が承認されました`, memo));
   }
-  function rejectReq(id,staffId,dateStr,isAb) {
-    if(isAb) setAbsences(prev=>prev.map(a=>a.id===id?{...a,status:"rejected"}:a));
-    else     setChangeReqs(prev=>prev.map(r=>r.id===id?{...r,status:"rejected"}:r));
-    ctx.pushNotif(String(staffId),"confirmed",`❌ ${fmtDs(dateStr)} の申請が却下されました`);
+  function rejectReq(id,staffId,dateStr,isAb,memo) {
+    if(isAb) setAbsences(prev=>prev.map(a=>a.id===id?{...a,status:"rejected",adminMemo:memo||""}:a));
+    else     setChangeReqs(prev=>prev.map(r=>r.id===id?{...r,status:"rejected",adminMemo:memo||""}:r));
+    ctx.pushNotif(String(staffId),"confirmed",withMemo(`${fmtDs(dateStr)} の申請は承認されませんでした`, memo));
   }
-  function approveChange(cr) {
-    setConfirmed(prev=>{
-      const c=JSON.parse(JSON.stringify(prev));
-      const sess=c[monthKey]?.[cr.dateStr]?.[cr.session];
-      if(sess){const idx=sess.findIndex(e=>String(e.staffId)===String(cr.staffId));
-        if(idx>=0)sess[idx]={...sess[idx],start:cr.newEntry.start,end:cr.newEntry.end};}
-      return c;
-    });
-    setChangeReqs(prev=>prev.map(r=>r.id===cr.id?{...r,status:"approved"}:r));
+  function approveChange(cr, memo) {
+    editConfSlot(setConfirmed, cr.dateStr, cr.session, arr => arr.map(e => String(e.staffId)===String(cr.staffId)
+      ? {...e,start:cr.newEntry.start,end:cr.newEntry.end} : e));
+    setChangeReqs(prev=>prev.map(r=>r.id===cr.id?{...r,status:"approved",adminMemo:memo||""}:r));
     // Sync open sub requests with updated start/end
     setSubReqs(prev=>prev.map(r=>
       String(r.fromStaffId)===String(cr.staffId) &&
@@ -4100,7 +4055,7 @@ function AdminRequestsView({ ctx, embedded }) {
         ? {...r, origEntry:{start:cr.newEntry.start, end:cr.newEntry.end}}
         : r
     ));
-    ctx.pushNotif(String(cr.staffId),"confirmed",`✅ ${fmtDs(cr.dateStr)} ${cr.reqType==="extend"?"延長":"変更"}が承認されました`);
+    ctx.pushNotif(String(cr.staffId),"confirmed",withMemo(`${fmtDs(cr.dateStr)} ${cr.reqType==="extend"?"延長":"変更"}が承認されました`, memo));
   }
 
   const sbadge=s=>s==="approved"||s==="accepted"||s==="confirmed"?<span style={SBadge.green}>承認</span>:s==="rejected"?<span style={SBadge.red}>却下</span>:<span style={SBadge.amber}>審査中</span>;
@@ -4175,14 +4130,7 @@ function AdminRequestsView({ ctx, embedded }) {
             </div>
             <div style={{background:C.redBg,borderRadius:8,padding:"8px 12px",marginBottom:10,fontSize:12,color:C.red,fontFamily:SANS}}>
               理由：{ab.reason}</div>
-            <div style={{display:"flex",gap:8}}>
-              <Btn variant="primary" onClick={()=>approveAbsence(ab)}
-                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`${C.green}`}}>
-                承認（シフト削除）</Btn>
-              <Btn variant="outline" onClick={()=>rejectReq(ab.id,ab.staffId,ab.dateStr,true)}
-                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",color:C.red,borderColor:C.redLight}}>
-                却下</Btn>
-            </div>
+            <ApproveBar approveLabel="承認（シフトから外す）" onApprove={m=>approveAbsence(ab,m)} onReject={m=>rejectReq(ab.id,ab.staffId,ab.dateStr,true,m)}/>
           </div>
         );
       })}
@@ -4213,14 +4161,7 @@ function AdminRequestsView({ ctx, embedded }) {
             </div>
             <div style={{background:C.paper,borderRadius:8,padding:"8px 10px",marginBottom:10,fontSize:12,color:C.g500,fontFamily:SANS}}>
               理由：{cr.reason}</div>
-            <div style={{display:"flex",gap:8}}>
-              <Btn variant="primary" onClick={()=>approveChange(cr)}
-                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",background:`${C.green}`}}>
-                承認（更新）</Btn>
-              <Btn variant="outline" onClick={()=>rejectReq(cr.id,cr.staffId,cr.dateStr,false)}
-                style={{flex:1,justifyContent:"center",fontSize:12,padding:"9px",color:C.red,borderColor:C.redLight}}>
-                却下</Btn>
-            </div>
+            <ApproveBar approveLabel="承認して反映" onApprove={m=>approveChange(cr,m)} onReject={m=>rejectReq(cr.id,cr.staffId,cr.dateStr,false,m)}/>
           </div>
         );
       })}
@@ -5318,26 +5259,22 @@ function SwapCenter({ user, ctx }) {
   const [result, setResult] = useState("");
   const me = String(user.id);
   const incoming = asArr(swapReqs).filter(r => String(r.toId)===me && r.status==="pending");
-  const mine = asArr(swapReqs).filter(r => String(r.fromId)===me && (r.status==="pending" || Date.now() - (r.doneAt||0) < 7*864e5)).slice(-5).reverse();
+  const mine = asArr(swapReqs).filter(r => (String(r.fromId)===me || (String(r.toId)===me && r.status!=="pending"))
+    && (["pending","awaiting_admin"].includes(r.status) || Date.now() - (r.doneAt||0) < 7*864e5)).slice(-6).reverse();
   const slot = x => x ? `${dsLabel(x.ds)}${sessJa(x.sess)} ${x.start}〜${x.end}` : "";
 
   function accept(r) {
     const a = findConf(confirmed, r.a.ds, r.a.sess, r.fromId);
     const b = r.b ? findConf(confirmed, r.b.ds, r.b.sess, r.toId) : null;
-    if (!a || (r.b && !b)) { setResult("シフトの内容が変わっているため、交代できませんでした。依頼した人に確認してください"); return; }
+    if (!a || (r.b && !b)) { setResult("シフトの内容が変わっているため、引き受けられませんでした。依頼した人に確認してください"); return; }
     if (findConf(confirmed, r.a.ds, r.a.sess, r.toId)) { setResult("あなたはその日すでにシフトに入っています"); return; }
     if (r.b && findConf(confirmed, r.b.ds, r.b.sess, r.fromId)) { setResult(`${r.fromName}さんはあなたのシフトの日にすでに入っています`); return; }
     const kind = r.b ? "交換" : "交代";
-    const now = Date.now();
-    editConfSlot(ctx.setConfirmed, r.a.ds, r.a.sess, arr => arr.map(e => String(e.staffId)===String(r.fromId)
-      ? { ...e, staffId:user.id, name:user.name, swap:{ kind, from:r.fromName, to:user.name, at:now, id:r.id } } : e));
-    if (r.b) editConfSlot(ctx.setConfirmed, r.b.ds, r.b.sess, arr => arr.map(e => String(e.staffId)===me
-      ? { ...e, staffId:r.fromId, name:r.fromName, swap:{ kind, from:user.name, to:r.fromName, at:now, id:r.id } } : e));
-    setSwapReqs(prev => asArr(prev).map(x => x.id===r.id ? { ...x, status:"accepted", doneAt:now } : x));
+    setSwapReqs(prev => asArr(prev).map(x => x.id===r.id ? { ...x, status:"awaiting_admin", acceptedAt:Date.now() } : x));
     const detail = r.b ? `${slot(r.a)} ⇄ ${slot(r.b)}` : slot(r.a);
-    ctx.pushNotif(String(r.fromId), "swap", `${user.name}さんがシフトの${kind}を引き受けました：${detail}`);
-    ctx.pushNotif("0", "swap", `シフト${kind}：${r.fromName} → ${user.name}（${detail}）`);
-    setResult(`${kind}しました。確定シフトに反映済みです`);
+    ctx.pushNotif(String(r.fromId), "swap", `${user.name}さんが${kind}を引き受けました。管理者の承認待ちです：${detail}`);
+    ctx.pushNotif("0", "swap", `【承認待ち】シフト${kind}：${r.fromName} → ${user.name}（${detail}）${r.note?` 理由：${r.note}`:""}`);
+    setResult("引き受けました。管理者が承認すると確定シフトに反映されます");
   }
   function decline(r) {
     setSwapReqs(prev => asArr(prev).map(x => x.id===r.id ? { ...x, status:"declined", doneAt:Date.now() } : x));
@@ -5346,8 +5283,11 @@ function SwapCenter({ user, ctx }) {
   function cancelReq(r) {
     setSwapReqs(prev => asArr(prev).map(x => x.id===r.id ? { ...x, status:"cancelled", doneAt:Date.now() } : x));
     ctx.pushNotif(String(r.toId), "swap", `${r.fromName}さんが交代の依頼（${slot(r.a)}）を取り消しました`);
+    if (r.status==="awaiting_admin") ctx.pushNotif("0", "swap", `${r.fromName}さんが交代の依頼（${slot(r.a)}）を取り消しました`);
   }
-  const stat = { pending:["返事待ち",C.amber,C.amberBg], accepted:["交代済み",C.green,C.greenBg], declined:["断られました",C.red,C.redBg], cancelled:["取り消し",C.g500,C.g100] };
+  const stat = { pending:["相手の返事待ち",C.amber,C.amberBg], awaiting_admin:["管理者の承認待ち",C.nightAcc,"#EEF0F8"],
+    approved:["承認・反映済み",C.green,C.greenBg], accepted:["交代済み",C.green,C.greenBg], rejected:["承認されず",C.red,C.redBg],
+    declined:["断られました",C.red,C.redBg], cancelled:["取り消し",C.g500,C.g100] };
   return (
     <div style={{padding:"4px 16px 0"}}>
       {incoming.map(r => (
@@ -5372,7 +5312,7 @@ function SwapCenter({ user, ctx }) {
           background:"#fff",cursor:"pointer",textAlign:"left",fontFamily:SANS,color:C.espresso}}>
         <span style={{width:42,height:42,borderRadius:12,background:"#EEF0F8",display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}><Icon name="swap" size={22} color={C.nightAcc}/></span>
         <span style={{flex:1}}><span style={{display:"block",fontSize:16,fontWeight:700}}>スタッフに交代を頼む</span>
-          <span style={{display:"block",fontSize:13,color:C.g500,marginTop:2}}>相手が引き受けると確定シフトに自動で反映され、管理者に通知されます</span></span>
+          <span style={{display:"block",fontSize:13,color:C.g500,marginTop:2}}>相手が引き受けたあと、管理者が承認すると確定シフトに反映されます</span></span>
         <Icon name="right" size={18} color={C.g300}/>
       </button>
       {mine.length>0 && (
@@ -5380,10 +5320,11 @@ function SwapCenter({ user, ctx }) {
           {mine.map(r => { const [t,c,bg] = stat[r.status] || stat.pending; return (
             <div key={r.id} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 12px",background:"#fff",border:`1px solid ${C.g200}`,borderRadius:12,marginBottom:6}}>
               <div style={{flex:1,minWidth:0,fontSize:13,color:C.espresso,lineHeight:1.5}}>
-                <b>{r.toName}</b>さんへ：{slot(r.a)}{r.b && <> ⇄ {slot(r.b)}</>}
+                {String(r.fromId)===me ? <><b>{r.toName}</b>さんへ</> : <><b>{r.fromName}</b>さんから</>}：{slot(r.a)}{r.b && <> ⇄ {slot(r.b)}</>}
+                {r.adminMemo && <div style={{fontSize:12,color:C.g500,marginTop:2}}>管理者メモ：{r.adminMemo}</div>}
               </div>
               <span style={{fontSize:12,fontWeight:700,color:c,background:bg,borderRadius:999,padding:"3px 9px",whiteSpace:"nowrap"}}>{t}</span>
-              {r.status==="pending" && <button onClick={()=>cancelReq(r)} style={{fontSize:12,border:"none",background:"none",color:C.g500,cursor:"pointer",fontFamily:SANS,minHeight:36}}>取り消す</button>}
+              {String(r.fromId)===me && ["pending","awaiting_admin"].includes(r.status) && <button onClick={()=>cancelReq(r)} style={{fontSize:12,border:"none",background:"none",color:C.g500,cursor:"pointer",fontFamily:SANS,minHeight:36}}>取り消す</button>}
             </div>
           ); })}
         </div>
@@ -5413,6 +5354,7 @@ function SwapSheet({ user, ctx, onClose }) {
     if (busyFor(t.id, a)) { setErr(`${t.name}さんはその日すでにシフトに入っています`); return; }
     if (mode==="trade" && !b) { setErr("交換する相手のシフトを選んでください"); return; }
     if (mode==="trade" && busyFor(user.id, b)) { setErr("あなたは相手のシフトの日にすでに入っています"); return; }
+    if (!note.trim()) { setErr("理由・メモを入力してください"); return; }
     const r = { id:Date.now(), fromId:user.id, fromName:user.name, toId:t.id, toName:t.name,
       a:{ ds:a.ds, sess:a.sess, start:a.e.start, end:a.e.end },
       b: mode==="trade" ? { ds:b.ds, sess:b.sess, start:b.e.start, end:b.e.end } : null,
@@ -5447,8 +5389,10 @@ function SwapSheet({ user, ctx, onClose }) {
             </select>
           </label>
         )}
-        <label style={{display:"block",fontSize:13,color:C.g500,fontFamily:SANS,marginTop:12}}>ひとこと（任意）
-          <input aria-label="ひとこと" value={note} onChange={e=>setNote(e.target.value)} placeholder="例：用事が入ってしまいました" style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4}}/>
+        <label style={{display:"block",fontSize:13,color:C.g500,fontFamily:SANS,marginTop:12}}>理由・メモ（必須）
+          <textarea aria-label="理由・メモ" rows={2} value={note} onChange={e=>setNote(e.target.value)} placeholder="例：学校の試験と重なってしまいました"
+            style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4,minHeight:64,resize:"vertical",fontSize:15,lineHeight:1.5}}/>
+          <span style={{display:"block",fontSize:12,color:C.g400,marginTop:4}}>相手と管理者に表示されます</span>
         </label>
         {err && <ErrMsg>{err}</ErrMsg>}
       </>)}
@@ -5456,11 +5400,130 @@ function SwapSheet({ user, ctx, onClose }) {
   );
 }
 
+
+/* ─── 承認バー：ワンタップで承認。必要ならメモを添えて送れる ─── */
+function ApproveBar({ approveLabel = "承認する", rejectLabel = "却下", onApprove, onReject }) {
+  const [memoOpen, setMemoOpen] = useState(false);
+  const [memo, setMemo] = useState("");
+  const m = memo.trim();
+  return (
+    <div>
+      {memoOpen ? (
+        <textarea aria-label="管理者メモ" rows={2} value={memo} onChange={e=>setMemo(e.target.value)} autoFocus
+          placeholder="例：了解です。当日の引き継ぎをお願いします"
+          style={{...inputSt,width:"100%",boxSizing:"border-box",minHeight:64,resize:"vertical",fontSize:15,lineHeight:1.5,marginBottom:8}}/>
+      ) : (
+        <button onClick={()=>setMemoOpen(true)}
+          style={{display:"inline-flex",alignItems:"center",gap:5,minHeight:36,padding:"0 2px",marginBottom:6,border:"none",background:"none",
+            color:C.mocha,fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS}}><Icon name="edit" size={15}/>メモを添える</button>
+      )}
+      <div style={{display:"flex",gap:8}}>
+        <Btn variant="outline" onClick={()=>onReject(m)} style={{flex:1,color:C.red,borderColor:C.redLight}}>{rejectLabel}</Btn>
+        <Btn onClick={()=>onApprove(m)} style={{flex:2,background:C.green}}>{approveLabel}</Btn>
+      </div>
+    </div>
+  );
+}
+const withMemo = (text, memo) => memo ? `${text}（管理者メモ：${memo}）` : text;
+
+// 交代を確定シフトに反映（管理者の承認時）。反映できたら true
+function applySwap(ctx, r) {
+  const { confirmed } = ctx;
+  const a = findConf(confirmed, r.a.ds, r.a.sess, r.fromId);
+  const b = r.b ? findConf(confirmed, r.b.ds, r.b.sess, r.toId) : null;
+  if (!a || (r.b && !b)) return "シフトの内容が変わっているため反映できませんでした";
+  if (findConf(confirmed, r.a.ds, r.a.sess, r.toId)) return `${r.toName}さんはその日すでにシフトに入っています`;
+  if (r.b && findConf(confirmed, r.b.ds, r.b.sess, r.fromId)) return `${r.fromName}さんは交換先の日にすでに入っています`;
+  const kind = r.b ? "交換" : "交代"; const now = Date.now();
+  editConfSlot(ctx.setConfirmed, r.a.ds, r.a.sess, arr => arr.map(e => String(e.staffId)===String(r.fromId)
+    ? { ...e, staffId:r.toId, name:r.toName, swap:{ kind, from:r.fromName, to:r.toName, at:now, id:r.id } } : e));
+  if (r.b) editConfSlot(ctx.setConfirmed, r.b.ds, r.b.sess, arr => arr.map(e => String(e.staffId)===String(r.toId)
+    ? { ...e, staffId:r.fromId, name:r.fromName, swap:{ kind, from:r.toName, to:r.fromName, at:now, id:r.id } } : e));
+  return true;
+}
+// 代理を確定シフトに反映（管理者の承認時）
+function applySub(ctx, sr) {
+  const toId = sr.acceptedBy, toName = sr.acceptedByName;
+  if (findConf(ctx.confirmed, sr.dateStr, sr.session, toId)) return `${toName}さんはその日すでにシフトに入っています`;
+  const cur = findConf(ctx.confirmed, sr.dateStr, sr.session, sr.fromStaffId);
+  editConfSlot(ctx.setConfirmed, sr.dateStr, sr.session, arr => {
+    const rest = arr.filter(e => String(e.staffId)!==String(sr.fromStaffId));
+    return [...rest, { staffId:toId, name:toName, start:(cur||sr.origEntry||{}).start||"OP", end:(cur||sr.origEntry||{}).end||"CL",
+      swap:{ kind:"代理", from:sr.fromName, to:toName, at:Date.now() } }];
+  });
+  return true;
+}
+
+// 管理者：交代・代理の承認待ち
+function SwapApprovals({ ctx }) {
+  const { staff, swapReqs, setSwapReqs, subReqs, setSubReqs } = ctx;
+  const [msg, setMsg] = useState("");
+  const swaps = asArr(swapReqs).filter(r => r.status==="awaiting_admin");
+  const subs = asArr(subReqs).filter(r => r.status==="awaiting_admin");
+  if (!swaps.length && !subs.length && !msg) return null;
+  const slot = x => `${dsLabel(x.ds)}${sessJa(x.sess)} ${x.start}〜${x.end}`;
+  const idx = id => staff.findIndex(s => String(s.id)===String(id));
+  function approveSwap(r, memo) {
+    const ok = applySwap(ctx, r);
+    if (ok !== true) { setMsg(ok); return; }
+    const kind = r.b ? "交換" : "交代";
+    setSwapReqs(prev => asArr(prev).map(x => x.id===r.id ? { ...x, status:"approved", doneAt:Date.now(), adminMemo:memo||"" } : x));
+    const t = withMemo(`シフトの${kind}が承認されました：${slot(r.a)}${r.b?` ⇄ ${slot(r.b)}`:""}`, memo);
+    ctx.pushNotif(String(r.fromId), "swap", t); ctx.pushNotif(String(r.toId), "swap", t);
+    setMsg("");
+  }
+  function rejectSwap(r, memo) {
+    setSwapReqs(prev => asArr(prev).map(x => x.id===r.id ? { ...x, status:"rejected", doneAt:Date.now(), adminMemo:memo||"" } : x));
+    const t = withMemo(`シフト交代（${slot(r.a)}）は承認されませんでした。シフトは元のままです`, memo);
+    ctx.pushNotif(String(r.fromId), "swap", t); ctx.pushNotif(String(r.toId), "swap", t);
+  }
+  function approveSub(sr, memo) {
+    const ok = applySub(ctx, sr);
+    if (ok !== true) { setMsg(ok); return; }
+    setSubReqs(prev => asArr(prev).map(x => x.id===sr.id ? { ...x, status:"accepted", adminMemo:memo||"" }
+      : (x.dateStr===sr.dateStr && x.session===sr.session && x.status==="open" ? { ...x, status:"cancelled" } : x)));
+    const t = withMemo(`${dsLabel(sr.dateStr)}${sessJa(sr.session)}の代理（${sr.fromName}→${sr.acceptedByName}）が承認されました`, memo);
+    ctx.pushNotif(String(sr.fromStaffId), "subreq", t); ctx.pushNotif(String(sr.acceptedBy), "subreq", t);
+    setMsg("");
+  }
+  function rejectSub(sr, memo) {
+    setSubReqs(prev => asArr(prev).map(x => x.id===sr.id ? { ...x, status:"rejected", adminMemo:memo||"" } : x));
+    const t = withMemo(`${dsLabel(sr.dateStr)}${sessJa(sr.session)}の代理は承認されませんでした。シフトは元のままです`, memo);
+    ctx.pushNotif(String(sr.fromStaffId), "subreq", t); ctx.pushNotif(String(sr.acceptedBy), "subreq", t);
+  }
+  const card = (key, title, from, to, lines, reason, onA, onR) => (
+    <div key={key} style={{background:"#fff",borderRadius:16,padding:"14px 16px",marginBottom:10,border:`1.5px solid ${C.nightAcc}`}}>
+      <div style={{display:"flex",alignItems:"center",gap:6,fontSize:13,fontWeight:700,color:C.nightAcc}}><Icon name="swap" size={16}/>{title}</div>
+      <div style={{display:"flex",alignItems:"center",gap:8,marginTop:8}}>
+        <Avatar name={from.name} idx={idx(from.id)} size={30}/><span style={{fontSize:15,fontWeight:700}}>{firstName(from.name)}</span>
+        <Icon name="right" size={16} color={C.g400}/>
+        <Avatar name={to.name} idx={idx(to.id)} size={30}/><span style={{fontSize:15,fontWeight:700}}>{firstName(to.name)}</span>
+      </div>
+      <div style={{fontSize:14,color:C.espresso,marginTop:8,lineHeight:1.7,fontVariantNumeric:"tabular-nums"}}>{lines}</div>
+      {reason && <div style={{fontSize:13,color:C.g600,background:C.paper,borderRadius:10,padding:"8px 10px",margin:"8px 0 0"}}>理由：{reason}</div>}
+      <div style={{marginTop:10}}><ApproveBar approveLabel="承認して反映" onApprove={onA} onReject={onR}/></div>
+    </div>
+  );
+  return (
+    <div style={{padding:"0 16px"}}>
+      <SectionLabel>交代の承認待ち（{swaps.length + subs.length}件）</SectionLabel>
+      {msg && <ErrMsg>{msg}</ErrMsg>}
+      {swaps.map(r => card(r.id, r.b ? "シフト交換" : "シフト交代", {id:r.fromId,name:r.fromName}, {id:r.toId,name:r.toName},
+        r.b ? <>{firstName(r.toName)}さんが入る：<b>{slot(r.a)}</b><br/>{firstName(r.fromName)}さんが入る：<b>{slot(r.b)}</b></>
+            : <>{firstName(r.toName)}さんが代わりに入る：<b>{slot(r.a)}</b></>,
+        r.note, m=>approveSwap(r,m), m=>rejectSwap(r,m)))}
+      {subs.map(sr => card("s"+sr.id, "代理（欠勤の穴埋め）", {id:sr.fromStaffId,name:sr.fromName}, {id:sr.acceptedBy,name:sr.acceptedByName},
+        <>{firstName(sr.acceptedByName)}さんが代わりに入る：<b>{dsLabel(sr.dateStr)}{sessJa(sr.session)} {(sr.origEntry||{}).start||"OP"}〜{(sr.origEntry||{}).end||"CL"}</b></>,
+        sr.reason, m=>approveSub(sr,m), m=>rejectSub(sr,m)))}
+    </div>
+  );
+}
+
 // 管理者：最近の交代・代理の記録
 function SwapLog({ ctx }) {
   const { swapReqs, subReqs } = ctx;
   const items = [
-    ...asArr(swapReqs).filter(r=>r.status==="accepted").map(r=>({ id:r.id, at:r.doneAt||r.id, kind:r.b?"交換":"交代", from:r.fromName, to:r.toName,
+    ...asArr(swapReqs).filter(r=>r.status==="approved"||r.status==="accepted").map(r=>({ id:r.id, at:r.doneAt||r.id, kind:r.b?"交換":"交代", from:r.fromName, to:r.toName,
       text: r.b ? `${dsLabel(r.a.ds)}${sessJa(r.a.sess)} ⇄ ${dsLabel(r.b.ds)}${sessJa(r.b.sess)}` : `${dsLabel(r.a.ds)}${sessJa(r.a.sess)} ${r.a.start}〜${r.a.end}` })),
     ...asArr(subReqs).filter(r=>r.status==="accepted").map(r=>({ id:"s"+r.id, at:r.id, kind:"代理", from:r.fromName, to:r.acceptedByName,
       text:`${dsLabel(r.dateStr)}${sessJa(r.session)}` })),
