@@ -1,4 +1,5 @@
 // POST /api/notify  { ns, to: ["1","0",...], title, body, tag }
+// 送信には Vercel の環境変数 VAPID_PUBLIC_KEY / VAPID_PRIVATE_KEY が必要
 // 宛先スタッフの端末（ロック画面・通知センター）へプッシュ通知を送る
 const { sendPush } = require("./_webpush.js");
 
