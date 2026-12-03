@@ -251,7 +251,12 @@ class FbError extends Error { constructor(kind, msg) { super(msg); this.kind = k
 
 async function fbFetch(url, opts) {
   let res;
-  try { res = await fetch(url, opts); } catch (e) { throw new FbError("offline", "network"); }
+  // 応答が返らないまま固まらないよう15秒で打ち切る（打ち切った保存は再送待ちに回る）
+  const ctl = typeof AbortController !== "undefined" ? new AbortController() : null;
+  const timer = ctl ? setTimeout(() => ctl.abort(), 15000) : null;
+  try { res = await fetch(url, { ...(opts || {}), ...(ctl ? { signal: ctl.signal } : {}) }); }
+  catch (e) { throw new FbError("offline", "network"); }
+  finally { if (timer) clearTimeout(timer); }
   if (res.status === 401 || res.status === 403) throw new FbError("denied", "HTTP " + res.status);
   if (!res.ok) throw new FbError("offline", "HTTP " + res.status);
   return res;
@@ -356,23 +361,36 @@ if (typeof window !== "undefined") {
 }
 
 // リアルタイム受信（SSE）。切れたらポーリングで補う
-function fbListen(key) {
+// リアルタイム受信は「1本だけ」。キーごとに接続するとブラウザの同時接続数（6本）を使い切り、
+// 保存や読み込みの通信が止まってしまうため、名前空間全体を1本のストリームで受け取る
+let _rootES = null, _rootOpen = false;
+function ensureRootStream() {
+  if (_rootES || typeof EventSource === "undefined") return;
   try {
-    const es = new EventSource(fbPath(key));
-    es.onopen = () => { _sseOpen[key] = true; };
+    const es = new EventSource(`${FB_URL}/${NS()}.json`);
+    _rootES = es;
+    es.onopen = () => { _rootOpen = true; };
     const onEvt = (e) => {
       try {
         const d = JSON.parse(e.data);
         if (!d) return;
-        if (d.path === "/") applyRemote(key, d.data);
-        else fbGet(key).then(v => applyRemote(key, v)).catch(() => {});   // 部分更新は取り直す
+        const path = d.path || "/";
+        if (path === "/") {
+          const obj = (d.data && typeof d.data === "object") ? d.data : {};
+          if (e.type === "put") Object.keys(_setterMap).forEach(k => applyRemote(k, obj[k] === undefined ? null : obj[k]));
+          else Object.keys(obj).forEach(k => { if (_setterMap[k]) applyRemote(k, obj[k]); });
+          return;
+        }
+        const k = path.split("/")[1];
+        if (!k || !_setterMap[k]) return;
+        if (path === "/" + k && e.type === "put") applyRemote(k, d.data);
+        else pull(k);                                   // 一部だけの更新はキーごと取り直す
       } catch {}
     };
     es.addEventListener("put", onEvt);
     es.addEventListener("patch", onEvt);
-    es.onerror = () => { _sseOpen[key] = false; };
-    return es;
-  } catch { return null; }
+    es.onerror = () => { _rootOpen = false; };       // 自動で再接続される
+  } catch {}
 }
 
 // 読み込みの成否で状態を更新（保存待ちがある間は「ok」にしない）
@@ -388,7 +406,7 @@ if (typeof window !== "undefined") setInterval(() => {
   _tick++;
   const full = _tick % 20 === 0;
   for (const key of Object.keys(_setterMap)) {
-    if (_sseOpen[key] && !full) continue;
+    if (_rootOpen && !full) continue;
     pull(key);
   }
 }, 3000);
@@ -419,9 +437,8 @@ function usePersist(key, initial) {
     if (!_setterMap[key]) _setterMap[key] = [];
     _setterMap[key].push(handler);
     pull(key);
-    const es = fbListen(key);
+    ensureRootStream();
     return () => {
-      if (es) es.close();
       _setterMap[key] = (_setterMap[key] || []).filter(fn => fn !== handler);
     };
   }, [key]);
