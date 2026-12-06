@@ -5,24 +5,25 @@ import { createPortal } from "react-dom";
    DESIGN TOKENS
 ═══════════════════════════════════════════════ */
 const C = {
-  // 面と線（ニュートラル）
-  cream:"#F4F3F0",      // 画面の地
-  paper:"#EEECE8",      // 弱い塗り（入力済み・選択肢の地）
-  latte:"#E3E0DA",      // 区切り線・枠
-  // ブランド（焙煎したコーヒー豆の色）
-  espresso:"#2A201B",   // 主要テキスト・主ボタン
-  mocha:"#5B4337",      // 補助テキスト（濃）
-  caramel:"#B0712C",    // アクセント（クレマ）
+  // デザイン方針：京都の町家の「漆喰の白・墨・藍」を下地に、自分のシフトだけ柿色で温かく強調する
+  // 面と線（ニュートラル：わずかに青みのある薄墨）
+  cream:"#F2F3F5",      // 画面の地
+  paper:"#E9ECF0",      // 弱い塗り（入力済み・選択肢の地）
+  latte:"#DCE0E6",      // 区切り線・枠
+  // 主役の色
+  espresso:"#1D2533",   // 墨紺：主要テキスト・主ボタン・濃いカード
+  mocha:"#34558B",      // 藍：リンク・補助の強調
+  caramel:"#C0782A",    // 柿：あなたのシフト・注目
   // 夜の部
   night:"#1F2442", nightAcc:"#4352A6", nightSoft:"#323A66",
-  // グレー
-  g100:"#F1F0ED", g200:"#E6E4E0", g300:"#CFCBC4",
-  g400:"#97928A", g500:"#6E6962", g600:"#4A4540",
-  // 状態色（確定=抹茶 / 提出・保留=クレマ / 要対応=赤）
+  // グレー（文字に使う400以上はコントラストを確保）
+  g100:"#F0F2F5", g200:"#E2E6EB", g300:"#C5CBD4",
+  g400:"#7F8794", g500:"#566070", g600:"#38414E",
+  // 状態色（確定=緑 / 保留=琥珀 / 要対応=赤）
   red:"#B93A2C", redBg:"#FBEEEC", redLight:"#EDBDB5",
-  green:"#2E7A57", greenBg:"#EAF3EE", greenLight:"#AED3BF",
-  amber:"#A86A12", amberBg:"#FAF1E2", amberLight:"#E8CB95",
-  blue:"#3557B8", blueBg:"#EDF1FA",
+  green:"#2A7653", greenBg:"#E8F3ED", greenLight:"#A9D1BC",
+  amber:"#A3640F", amberBg:"#FAF1E2", amberLight:"#E8CB95",
+  blue:"#2F5BB7", blueBg:"#EBF0FA",
 };
 // 本文・見出しとも日本語に強いサンセリフに統一。ブランドロゴのみセリフ
 const SANS  = "-apple-system,BlinkMacSystemFont,'Hiragino Sans','Hiragino Kaku Gothic ProN','Noto Sans JP','Yu Gothic UI',sans-serif";
@@ -603,10 +604,10 @@ function CafeApp() {
         -webkit-appearance: none;
       }
       button { cursor: pointer; -webkit-tap-highlight-color: transparent; }
-      body { background: #F4F3F0; color: #2A201B; -webkit-font-smoothing: antialiased; }
+      body { background: #F2F3F5; color: #1D2533; -webkit-font-smoothing: antialiased; }
       button:active { transform: scale(0.985); }
-      :focus-visible { outline: 2px solid #B0712C; outline-offset: 2px; }
-      input:focus, select:focus, textarea:focus { border-color: #2A201B !important; box-shadow: 0 0 0 3px rgba(42,32,27,0.08); }
+      :focus-visible { outline: 2px solid #34558B; outline-offset: 2px; }
+      input:focus, select:focus, textarea:focus { border-color: #34558B !important; box-shadow: 0 0 0 3px rgba(52,85,139,0.15); }
       @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
       /* ── パソコン・タブレット横向き（幅960px以上）：左にメニュー、中央に広い作業エリア ── */
       .cafe-sidebar { display: none; }
@@ -624,11 +625,11 @@ function CafeApp() {
         .cafe-sheet .cafe-grab { display: none; }
         .cafe-composer { bottom: 0 !important; }
         .cafe-auth { min-height: auto !important; margin: 7vh auto 40px !important; background: #fff; border: 1px solid #E6E4E0;
-          border-radius: 24px; padding: 36px 40px 32px !important; box-shadow: 0 12px 40px rgba(42,32,27,0.07); max-width: 460px !important; }
+          border-radius: 24px; padding: 36px 40px 32px !important; box-shadow: 0 12px 40px rgba(29,37,51,0.08); max-width: 460px !important; }
         .cafe-grid-wrap { max-height: calc(100vh - 220px) !important; }
       }
       @media (hover: hover) {
-        .cafe-sidebar button:hover { background: #F1F0ED; }
+        .cafe-sidebar button:hover { background: #F0F2F5; }
       }
     `;
     if (!document.getElementById("cafe-shift-global")) document.head.appendChild(style);
@@ -1065,11 +1066,11 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
         {needsInstall && (
           <div style={{background:C.amberBg,border:`1px solid ${C.amberLight}`,borderRadius:14,padding:"14px 14px 6px",marginBottom:12}}>
             <div style={{fontWeight:700,color:C.amber,fontSize:13,marginBottom:10}}>iPhoneは先に「ホーム画面に追加」が必要です</div>
-            <Step n="1">Safari の画面下の <b>共有ボタン（□に↑）</b> をタップ<br/><span style={{fontSize:11,color:C.g400}}>※LINEなどのアプリ内ブラウザでは追加できません。Safariで開き直してください</span></Step>
+            <Step n="1">Safari の画面下の <b>共有ボタン（□に↑）</b> をタップ<br/><span style={{fontSize:12,color:C.g400}}>※LINEなどのアプリ内ブラウザでは追加できません。Safariで開き直してください</span></Step>
             <Step n="2"><b>「ホーム画面に追加」</b> → 右上の <b>「追加」</b></Step>
             <Step n="3">ホーム画面に追加された <b>Café Shift のアイコンから開き直す</b></Step>
             <Step n="4">もう一度ログインすると、この画面で <b>「通知をオンにする」</b> を押せます</Step>
-            <div style={{fontSize:11,color:C.g400,margin:"2px 0 8px"}}>※ iOS 16.4 以上が必要です</div>
+            <div style={{fontSize:12,color:C.g400,margin:"2px 0 8px"}}>※ iOS 16.4 以上が必要です</div>
           </div>
         )}
 
@@ -1119,7 +1120,7 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
         {emailEnabled() && (
           <div style={{background:C.paper,borderRadius:14,padding:"12px 14px",marginBottom:12}}>
             <div style={{fontWeight:700,color:C.espresso,fontSize:13,marginBottom:4}}>メールでも受け取る（任意）</div>
-            <div style={{fontSize:11,color:C.g500,lineHeight:1.6,marginBottom:8}}>
+            <div style={{fontSize:12,color:C.g500,lineHeight:1.6,marginBottom:8}}>
               アプリを閉じていても、ロック画面にメール通知が届きます。
             </div>
             <div style={{display:"flex",gap:8}}>
@@ -1133,7 +1134,7 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
           </div>
         )}
 
-        <div style={{fontSize:11,color:C.g400,lineHeight:1.7,marginBottom:14}}>
+        <div style={{fontSize:12,color:C.g400,lineHeight:1.7,marginBottom:14}}>
           通知をオンにすると、アプリを閉じていてもロック画面・通知センター・バナーに届きます。iPhoneでは「設定 → 通知 → Café Shift」でロック画面・通知センター・バナーがオンになっているかも確認してください。
         </div>
 
@@ -1378,7 +1379,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
             {pinDots(newPin1)}
             {err && <ErrMsg>{err}</ErrMsg>}
             {numpad}
-            <div style={{textAlign:"center",fontSize:11,color:C.g400,fontFamily:SANS,marginTop:8}}>
+            <div style={{textAlign:"center",fontSize:12,color:C.g400,fontFamily:SANS,marginTop:8}}>
               4桁入力すると自動で次へ進みます
             </div>
           </>)}
@@ -1388,7 +1389,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
             <div style={{textAlign:"center",fontSize:13,color:C.g500,fontFamily:SANS}}>
               もう一度入力して確認
             </div>
-            <div style={{textAlign:"center",fontSize:11,color:C.g400,fontFamily:SANS,marginTop:2}}>
+            <div style={{textAlign:"center",fontSize:12,color:C.g400,fontFamily:SANS,marginTop:2}}>
               最初に入力したPINと同じ番号を入れてください
             </div>
             {pinDots(newPin2)}
@@ -1447,14 +1448,14 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
           </div>
           <div style={{display:"flex",gap:8,marginBottom:10}}>
             <div style={{flex:1}}>
-              <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>姓（苗字）</div>
+              <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>姓（苗字）</div>
               <input style={{...inputSt,width:"100%",boxSizing:"border-box",fontSize:16}}
                 placeholder="例：田中" autoFocus
                 value={regFamily} onChange={e=>setRegFamily(e.target.value)}
                 onKeyDown={e=>e.key==="Enter"&&document.getElementById("regGivenInput")?.focus()}/>
             </div>
             <div style={{flex:1}}>
-              <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>名（名前）</div>
+              <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>名（名前）</div>
               <input id="regGivenInput" style={{...inputSt,width:"100%",boxSizing:"border-box",fontSize:16}}
                 placeholder="例：葵"
                 value={regGiven} onChange={e=>setRegGiven(e.target.value)}
@@ -1510,7 +1511,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
           {target==="newPin1" && (<>
             <div style={{textAlign:"center",fontSize:13,color:C.g500,fontFamily:SANS,marginTop:10}}>新しいPINを入力（4桁）</div>
             {pinDots(newPin1)}{err&&<ErrMsg>{err}</ErrMsg>}{numpad}
-            <div style={{textAlign:"center",fontSize:11,color:C.g400,fontFamily:SANS,marginTop:8}}>
+            <div style={{textAlign:"center",fontSize:12,color:C.g400,fontFamily:SANS,marginTop:8}}>
               4桁入力すると自動で次へ進みます
             </div>
           </>)}
@@ -1582,7 +1583,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
           {target==="newPin1" && (<>
             <div style={{textAlign:"center",fontSize:13,color:C.g500,fontFamily:SANS,marginTop:10}}>新しいPINを入力（4桁）</div>
             {pinDots(newPin1)}{err&&<ErrMsg>{err}</ErrMsg>}{numpad}
-            <div style={{textAlign:"center",fontSize:11,color:C.g400,fontFamily:SANS,marginTop:8}}>
+            <div style={{textAlign:"center",fontSize:12,color:C.g400,fontFamily:SANS,marginTop:8}}>
               4桁入力すると自動で次へ進みます
             </div>
           </>)}
@@ -2055,7 +2056,7 @@ function StaffCalendar({ user, ctx }) {
           <Icon name="clock" size={20} color={C.amber}/>
           <div style={{flex:1}}>
             <div style={{color:C.amber,fontWeight:700,fontSize:13,fontFamily:SANS}}>提出済み（確定待ち）</div>
-            <div style={{color:C.amber,fontSize:11,fontFamily:SANS,marginTop:1}}>管理者がシフトを確定するまでお待ちください</div>
+            <div style={{color:C.amber,fontSize:12,fontFamily:SANS,marginTop:1}}>管理者がシフトを確定するまでお待ちください</div>
           </div>
           {(!pastDeadline || hasExtension) && (
             <Btn variant="outline" onClick={resetSubmit}
@@ -2072,7 +2073,7 @@ function StaffCalendar({ user, ctx }) {
           <Icon name="checkCircle" size={20} color={C.green}/>
           <div style={{flex:1}}>
             <div style={{color:C.green,fontWeight:700,fontSize:13,fontFamily:SANS}}>確定済み（{confirmedDayCount}日）</div>
-            <div style={{color:C.green,fontSize:11,fontFamily:SANS,marginTop:1}}>
+            <div style={{color:C.green,fontSize:12,fontFamily:SANS,marginTop:1}}>
               {submitted && !hasConfirmed ? "一部未確定あり" : "シフトが確定しました"}
             </div>
           </div>
@@ -2089,7 +2090,7 @@ function StaffCalendar({ user, ctx }) {
       <div style={{padding:"0 14px 12px"}}>
         <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3}}>
           {["日","月","火","水","木","金","土"].map(w => (
-            <div key={w} style={{textAlign:"center",fontSize:11,fontWeight:600,paddingBottom:4,
+            <div key={w} style={{textAlign:"center",fontSize:12,fontWeight:600,paddingBottom:4,
               fontFamily:SANS,color:w==="日"?C.red:w==="土"?C.nightAcc:C.g400}}>{w}</div>
           ))}
           {cells.map((cell,i) => {
@@ -2119,8 +2120,8 @@ function StaffCalendar({ user, ctx }) {
                   color:dow===0?C.red:dow===6?C.nightAcc:C.espresso,
                 }}>
                   <span style={{fontSize:12,fontWeight:(cv.day||confDay)?700:400}}>{d}</span>
-                  {confDay && <span style={{fontSize:7,color:C.green,fontWeight:800,lineHeight:1}}>確定</span>}
-                  {!confDay && cv.day && <span style={{fontSize:8,color:dc.color,fontWeight:800,lineHeight:1}}>
+                  {confDay && <span style={{fontSize:12,color:C.green,fontWeight:800,lineHeight:1}}>確定</span>}
+                  {!confDay && cv.day && <span style={{fontSize:12,color:dc.color,fontWeight:800,lineHeight:1}}>
                     {cv.day.start}
                   </span>}
                 </button>
@@ -2134,7 +2135,7 @@ function StaffCalendar({ user, ctx }) {
                     color:cv.night?"#A5B4FC":"#94A3B8",
                   }}>
                     <Icon name="moon" size={14} color={C.nightAcc}/>
-                    <span style={{fontSize:8,fontWeight:cv.night?700:400}}>
+                    <span style={{fontSize:12,fontWeight:cv.night?700:400}}>
                       {cv.night ? (isSentinel(cv.night.start)?cv.night.start:cv.night.start) : "夜"}
                     </span>
                   </button>
@@ -2178,12 +2179,12 @@ function TimePickerPanel({ sel, entry, times, onUpdate }) {
   const isNight = sel.session === "night";
   return (
     <div style={{margin:"0 16px 14px",borderRadius:16,overflow:"hidden",
-      boxShadow:"0 4px 20px rgba(44,24,16,0.12)"}}>
+      boxShadow:"0 4px 20px rgba(29,37,51,0.12)"}}>
       <div style={{background:isNight?`${C.night}`:`${C.espresso}`,
         padding:"13px 18px",display:"flex",alignItems:"center",gap:10}}>
         <Icon name={isNight?"moon":"sun"} size={22} color={isNight? C.nightAcc:C.amber}/>
         <div>
-          <div style={{color:"rgba(255,255,255,0.65)",fontSize:11,fontFamily:SANS}}>{isNight?"夜の部":"昼の部"}</div>
+          <div style={{color:"rgba(255,255,255,0.65)",fontSize:12,fontFamily:SANS}}>{isNight?"夜の部":"昼の部"}</div>
           <div style={{color:"#fff",fontFamily:SERIF,fontSize:17}}>
             {fmtDs(sel.dateStr)}（{jpW(new Date(sel.dateStr).getDay())}）
           </div>
@@ -2191,7 +2192,7 @@ function TimePickerPanel({ sel, entry, times, onUpdate }) {
       </div>
       <div style={{background:"#fff",padding:"14px 16px",display:"flex",gap:10,alignItems:"flex-end"}}>
         <div style={{flex:1}}>
-          <div style={{fontSize:11,color:C.g400,marginBottom:6,fontFamily:SANS}}>開始時間</div>
+          <div style={{fontSize:12,color:C.g400,marginBottom:6,fontFamily:SANS}}>開始時間</div>
           <select style={selectSt} value={entry.start}
             onChange={e=>{
               const v=e.target.value;
@@ -2208,7 +2209,7 @@ function TimePickerPanel({ sel, entry, times, onUpdate }) {
         </div>
         <div style={{color:C.g400,paddingBottom:12,fontSize:14}}>→</div>
         <div style={{flex:1}}>
-          <div style={{fontSize:11,color:C.g400,marginBottom:6,fontFamily:SANS}}>終了時間</div>
+          <div style={{fontSize:12,color:C.g400,marginBottom:6,fontFamily:SANS}}>終了時間</div>
           <select style={selectSt} value={entry.end}
             onChange={e=>onUpdate(sel.dateStr,sel.session,"end",e.target.value)}>
             {times.map(t=>{
@@ -2234,9 +2235,9 @@ function DraftDayCard({ dateStr, v, onRemove, onSelectSess, selectedSess }) {
     <div style={{display:"flex",background:"#fff",borderRadius:14,border:`1px solid ${C.g200}`,marginBottom:8,overflow:"hidden"}}>
       <div style={{width:64,flexShrink:0,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",
         borderRight:`1px solid ${C.g100}`,padding:"10px 0",fontFamily:SANS}}>
-        <div style={{fontSize:11,color:C.g500}}>{parseInt(dateStr.slice(5,7))}月</div>
+        <div style={{fontSize:12,color:C.g500}}>{parseInt(dateStr.slice(5,7))}月</div>
         <div style={{fontSize:22,fontWeight:800,color:dcol,lineHeight:1.1,fontVariantNumeric:"tabular-nums"}}>{parseInt(dateStr.slice(8))}</div>
-        <div style={{fontSize:11,color:dcol}}>{jpW(dow)}</div>
+        <div style={{fontSize:12,color:dcol}}>{jpW(dow)}</div>
       </div>
       <div style={{flex:1,minWidth:0}}>
         {["day","night"].filter(s=>v[s]).map((s,i) => {
@@ -2434,9 +2435,9 @@ function AdminOverview({ ctx }) {
       <div style={{display:"flex",gap:8,padding:"0 16px 14px"}}>
         {[["総スタッフ",staff.length,C.espresso],["提出済み",subCount,C.amber],["確定済み",confCount,C.green],["未提出",staff.length-subCount,C.red]].map(([l,v,col]) => (
           <div key={l} style={{flex:1,background:"#fff",borderRadius:12,padding:"12px 4px",textAlign:"center",
-            boxShadow:"0 2px 8px rgba(44,24,16,0.06)",border:`1px solid ${C.latte}`}}>
+            boxShadow:"0 2px 8px rgba(29,37,51,0.06)",border:`1px solid ${C.latte}`}}>
             <div style={{fontFamily:SERIF,fontSize:22,color:col}}>{v}</div>
-            <div style={{fontSize:10,color:C.g400,fontFamily:SANS,marginTop:2}}>{l}</div>
+            <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginTop:2}}>{l}</div>
           </div>
         ))}
       </div>
@@ -2450,14 +2451,14 @@ function AdminOverview({ ctx }) {
         function revokeExt() { setExtensions(prev=>{const c={...prev};if(c[monthKey]){const r={...c[monthKey]};delete r[String(s.id)];c[monthKey]=r;}return c;}); }
         return (
           <div key={s.id} style={{margin:"0 16px 10px",background:"#fff",borderRadius:16,
-            boxShadow:"0 2px 8px rgba(44,24,16,0.06)",border:`1px solid ${C.latte}`,overflow:"hidden"}}>
+            boxShadow:"0 2px 8px rgba(29,37,51,0.06)",border:`1px solid ${C.latte}`,overflow:"hidden"}}>
             <div style={{padding:"13px 16px",display:"flex",alignItems:"center",gap:12}}>
               <Avatar name={s.name} idx={si} size={38}/>
               <div style={{flex:1}}>
                 <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
                   <span style={{fontWeight:700,fontSize:15,fontFamily:SANS,color:C.espresso}}>{s.name}</span>
                   {uf>0 && <Badge>{uf}件未読</Badge>}
-                  {hasExt && <span style={{fontSize:10,background:C.amberBg,color:C.amber,
+                  {hasExt && <span style={{fontSize:12,background:C.amberBg,color:C.amber,
                     borderRadius:6,padding:"1px 6px",border:`1px solid ${C.amberLight}`,fontFamily:SANS}}>延長許可中</span>}
                 </div>
                 {(()=>{
@@ -2469,11 +2470,11 @@ function AdminOverview({ ctx }) {
                   const cd=confDays.size;
                   return(
                     <div style={{display:"flex",gap:6,alignItems:"center",marginTop:2,flexWrap:"wrap"}}>
-                      {isSub&&<span style={{fontSize:11,color:C.amber,fontFamily:SANS,fontWeight:600}}>
+                      {isSub&&<span style={{fontSize:12,color:C.amber,fontFamily:SANS,fontWeight:600}}>
                         提出済み（{dc}日）
                       </span>}
-                      {!isSub&&<span style={{fontSize:11,color:C.g400,fontFamily:SANS}}>未提出</span>}
-                      {cd>0&&<span style={{fontSize:11,color:C.green,fontFamily:SANS,fontWeight:700}}>
+                      {!isSub&&<span style={{fontSize:12,color:C.g400,fontFamily:SANS}}>未提出</span>}
+                      {cd>0&&<span style={{fontSize:12,color:C.green,fontFamily:SANS,fontWeight:700}}>
                         確定（{cd}日）
                       </span>}
                     </div>
@@ -2491,7 +2492,7 @@ function AdminOverview({ ctx }) {
                 <>
                 {dc>0&&(
                   <div style={{padding:"0 16px 6px"}}>
-                    <div style={{fontSize:10,color:C.amber,fontFamily:SANS,marginBottom:4,fontWeight:700}}>提出済みシフト</div>
+                    <div style={{fontSize:12,color:C.amber,fontFamily:SANS,marginBottom:4,fontWeight:700}}>提出済みシフト</div>
                     <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
                       {Object.entries(ms).sort(([a],[b])=>a.localeCompare(b)).flatMap(([k,v])=>{
                         const chips=[];
@@ -2504,7 +2505,7 @@ function AdminOverview({ ctx }) {
                 )}
                 {confEntries.length>0&&(
                   <div style={{padding:"0 16px 10px"}}>
-                    <div style={{fontSize:10,color:C.green,fontFamily:SANS,marginBottom:4,fontWeight:700}}>確定済みシフト</div>
+                    <div style={{fontSize:12,color:C.green,fontFamily:SANS,marginBottom:4,fontWeight:700}}>確定済みシフト</div>
                     <div style={{display:"flex",flexWrap:"wrap",gap:4}}>
                       {confEntries.flatMap(([ds,sess])=>{
                         const chips=[];
@@ -2523,8 +2524,8 @@ function AdminOverview({ ctx }) {
             {!isSub && deadline && (
               <div style={{padding:"0 16px 12px",display:"flex",gap:8}}>
                 {hasExt
-                  ? <Btn variant="outline" onClick={revokeExt} style={{fontSize:11,padding:"4px 10px",color:C.red,borderColor:C.redLight}}>延長取消</Btn>
-                  : <Btn variant="outline" onClick={grantExt}  style={{fontSize:11,padding:"4px 10px",color:C.amber,borderColor:C.amberLight}}>提出期限を延長許可</Btn>}
+                  ? <Btn variant="outline" onClick={revokeExt} style={{fontSize:12,padding:"4px 10px",color:C.red,borderColor:C.redLight}}>延長取消</Btn>
+                  : <Btn variant="outline" onClick={grantExt}  style={{fontSize:12,padding:"4px 10px",color:C.amber,borderColor:C.amberLight}}>提出期限を延長許可</Btn>}
               </div>
             )}
           </div>
@@ -2753,19 +2754,13 @@ function ShiftBuilder({ ctx }) {
       <AddShiftSheet open={addOpen} ctx={ctx} defaultDate={mkDs(year,month,1)}
         onClose={(ok)=>{ setAddOpen(false); if(ok){ setBulkMsg(ok==="ask"?"依頼を送りました。返事はホームで確認できます":ok==="open"?"募集を出しました。立候補はホームで確認できます":"シフトを追加しました（本人に通知済み）"); setTimeout(()=>setBulkMsg(null),5000);} }}/>
       <ConfirmedEditSheet edit={confEdit} ctx={ctx} onClose={()=>setConfEdit(null)} onRequestExt={(ds,sess,entry)=>openExtModal(ds,sess,entry)}/>
-      <div style={{padding:"0 16px 12px",display:"flex",gap:8}}>
-        {[["grid","一覧表"],["manual","日別"],["ai","AI自動"]].map(([m,l]) => (
-          <button key={m} onClick={()=>setMode(m)} style={{
-            flex:1,padding:"9px",borderRadius:10,border:`1.5px solid ${mode===m?C.caramel:C.latte}`,
-            background:mode===m?`${C.caramel}15`:"#fff",color:mode===m?C.mocha:C.g500,
-            fontWeight:mode===m?700:400,fontSize:13,cursor:"pointer",fontFamily:SANS,
-          }}>{l}</button>
-        ))}
+      <div style={{padding:"0 16px 12px"}}>
+        <Segmented value={mode} onChange={setMode} options={[["grid","一覧表"],["manual","日別"],["ai","AI自動"]]}/>
       </div>
       {mode==="ai" && (
         <div style={{padding:"0 16px 12px"}}>
           <Btn variant="primary" full onClick={generateAI} disabled={loading}
-            style={{justifyContent:"center",background:`#3F4BA0`}}>
+            style={{justifyContent:"center",background:C.mocha}}>
             {loading?"生成中...":"AIでシフト案を生成"}
           </Btn>
           {aiResult?.error && <p style={{color:C.red,fontSize:13,fontFamily:SANS,marginTop:8}}>{aiResult.error}</p>}
@@ -2806,10 +2801,10 @@ function ShiftBuilder({ ctx }) {
       <div style={{padding:"0 16px 10px",display:"flex",gap:6}}>
         {[["all","全日表示"],["wishes","希望あり"],["confirmed","確定済み"]].map(([v,l])=>(
           <button key={v} onClick={()=>setFilter(v)} style={{
-            padding:"5px 10px",borderRadius:8,fontSize:11,cursor:"pointer",fontFamily:SANS,
-            border:`1px solid ${filter===v?C.caramel:C.latte}`,
-            background:filter===v?`${C.caramel}15`:"#fff",
-            color:filter===v?C.mocha:C.g500,fontWeight:filter===v?700:400
+            minHeight:34,padding:"0 12px",borderRadius:999,fontSize:13,cursor:"pointer",fontFamily:SANS,
+            border:`1px solid ${filter===v?C.espresso:C.latte}`,
+            background:filter===v?C.espresso:"#fff",
+            color:filter===v?"#fff":C.g600,fontWeight:filter===v?700:500
           }}>{l}</button>
         ))}
       </div>
@@ -2859,14 +2854,14 @@ function ShiftBuilder({ ctx }) {
           {/* 画面下に固定：どこまでスクロールしても押せる */}
           <div style={{position:"sticky",bottom:0,zIndex:6,marginTop:10,
             padding:"10px 16px calc(10px + env(safe-area-inset-bottom))",
-            background:"linear-gradient(to top, #F4F3F0 70%, rgba(244,243,240,0))"}}>
+            background:"linear-gradient(to top, #F2F3F5 70%, rgba(242,243,245,0))"}}>
             <Btn variant="primary" full onClick={bulkConfirm} disabled={readyList.length===0}
               style={{justifyContent:"center",background:`${C.green}`,
                 boxShadow:"0 6px 18px rgba(5,150,105,0.35)"}}>
               選んだ{readyList.length}日をまとめて確定
             </Btn>
             {checkedList.length>0 && readyList.length<checkedList.length && (
-              <div style={{fontSize:11,color:C.amber,fontFamily:SANS,marginTop:4,textAlign:"center"}}>
+              <div style={{fontSize:12,color:C.amber,fontFamily:SANS,marginTop:4,textAlign:"center"}}>
                 採用者が未セットの{checkedList.length-readyList.length}日は確定されません
               </div>
             )}
@@ -2936,19 +2931,19 @@ function ShiftBuilder({ ctx }) {
                     </span>
                     {!(extReqs||[]).find(e=>String(e.staffId)===String(entry.staffId)&&e.dateStr===dateStr&&e.status==="pending") ? (
                       <button onClick={()=>openExtModal(dateStr,dayConf.includes(entry)?"day":"night",entry)}
-                        style={{fontSize:11,padding:"4px 10px",borderRadius:8,border:`1px solid ${C.amberLight}`,
+                        style={{fontSize:12,padding:"4px 10px",borderRadius:8,border:`1px solid ${C.amberLight}`,
                           background:C.amberBg,color:C.amber,cursor:"pointer",fontFamily:SANS,fontWeight:600,flexShrink:0}}>
                         延長依頼
                       </button>
                     ) : (
-                      <span style={{fontSize:10,color:C.amber,fontFamily:SANS,flexShrink:0}}>依頼送信済</span>
+                      <span style={{fontSize:12,color:C.amber,fontFamily:SANS,flexShrink:0}}>依頼送信済</span>
                     )}
                   </div>
                 ))}
                 <Btn variant="outline" onClick={()=>{
                   setPending(prev=>({...prev,[dateStr]:{day:dayConf,night:nightConf}}));
                   setConfirmed(prev=>{const c={...prev};if(c[monthKey]){const r={...c[monthKey]};delete r[dateStr];c[monthKey]=r;}return c;});
-                }} style={{fontSize:11,padding:"4px 12px",color:C.amber,borderColor:C.amberLight,marginTop:4}}>
+                }} style={{fontSize:12,padding:"4px 12px",color:C.amber,borderColor:C.amberLight,marginTop:4}}>
                   再編集
                 </Btn>
               </div>
@@ -2980,7 +2975,7 @@ function ShiftBuilder({ ctx }) {
               </select>
             </div>
             <div style={{marginBottom:16}}>
-              <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>メモ（任意）</div>
+              <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>メモ（任意）</div>
               <input style={{...inputSt,width:"100%",boxSizing:"border-box"}}
                 placeholder="例：閉店作業があるため"
                 value={extNote} onChange={e=>setExtNote(e.target.value)}/>
@@ -3026,7 +3021,7 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
   const Lab = ({ e }) => (`${e.start}-${e.end}`.length > 9
     ? <span style={{display:"flex",flexDirection:"column",lineHeight:1.15}}><span>{e.start}</span><span>–{e.end}</span></span>
     : <span>{lab(e)}</span>);
-  const th = { position:"sticky", top:0, zIndex:2, background:"#FAFAF8", padding:"8px 4px", fontSize:11,
+  const th = { position:"sticky", top:0, zIndex:2, background:"#FAFAF8", padding:"8px 4px", fontSize:12,
                color:C.g600, fontFamily:SANS, fontWeight:700, borderBottom:`1px solid ${C.latte}`, textAlign:"center" };
   return (
     <div className="cafe-grid-wrap" style={{margin:"0 12px",border:`1px solid ${C.latte}`,borderRadius:16,overflow:"auto",
@@ -3034,14 +3029,14 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
       <table style={{borderCollapse:"separate",borderSpacing:0,minWidth:"100%"}}>
         <thead>
           <tr>
-            <th style={{...th,left:0,zIndex:4,minWidth:92,textAlign:"left",paddingLeft:12}}>日付</th>
+            <th style={{...th,left:0,zIndex:4,minWidth:104,textAlign:"left",paddingLeft:12}}>日付</th>
             {staff.map((s, i) => (
               <th key={s.id} style={{...th,minWidth:80}}>
                 <div style={{display:"flex",justifyContent:"center"}}><Avatar name={s.name} idx={i} size={24}/></div>
                 <div style={{marginTop:3,whiteSpace:"nowrap"}}>{short(s.name)}</div>
               </th>
             ))}
-            <th style={{...th,minWidth:44}}>人数</th>
+            <th style={{...th,minWidth:52}}>人数</th>
           </tr>
         </thead>
         <tbody>
@@ -3068,7 +3063,7 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
             return (
               <tr key={dateStr}>
                 <td style={{...td,position:"sticky",left:0,zIndex:1,textAlign:"left",paddingLeft:10,
-                  borderRight:`1px solid ${C.g100}`,minWidth:92}}>
+                  borderRight:`1px solid ${C.g100}`,minWidth:104}}>
                   <div style={{display:"flex",alignItems:"center",gap:8}}>
                     {canCheck
                       ? <button aria-label={`${fmtDs(dateStr)}を選択`} aria-pressed={on} onClick={()=>setChecked(prev=>({...prev,[dateStr]:!prev[dateStr]}))}
@@ -3078,17 +3073,17 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                       : <span style={{width:22,flexShrink:0,display:"flex",justifyContent:"center",color:C.green}}>{isConf && <Icon name="checkCircle" size={18}/>}</span>}
                     <div>
                       <div style={{fontFamily:SANS,fontSize:14,fontWeight:700,color:dcol,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"}}>
-                        {parseInt(dateStr.slice(5,7))}/{d}<span style={{fontSize:11,fontWeight:500,marginLeft:2}}>{jpW(dow)}</span>
+                        {parseInt(dateStr.slice(5,7))}/{d}<span style={{fontSize:12,fontWeight:500,marginLeft:2}}>{jpW(dow)}</span>
                       </div>
                       {isConf
                         ? <button onClick={()=>onReedit(dateStr)} aria-label={`${fmtDs(dateStr)}の確定を取り消して編集`}
-                            style={{fontSize:11,color:C.green,background:"none",border:"none",padding:"2px 0",cursor:"pointer",fontFamily:SANS,fontWeight:700}}>
+                            style={{fontSize:11,color:C.green,background:"none",border:"none",padding:"2px 0",cursor:"pointer",fontFamily:SANS,fontWeight:700,whiteSpace:"nowrap"}}>
                             <span style={{display:"inline-flex",alignItems:"center",gap:2}}>確定済<Icon name="edit" size={11}/></span></button>
                         : nSel>0
                           ? <button onClick={()=>onConfirmDay(dateStr)} aria-label={`${fmtDs(dateStr)}を確定`}
-                              style={{marginTop:2,fontSize:11,fontWeight:700,border:"none",borderRadius:999,padding:"4px 10px",
+                              style={{marginTop:2,fontSize:12,fontWeight:700,border:"none",borderRadius:999,padding:"4px 10px",
                                 background:C.green,color:"#fff",cursor:"pointer",fontFamily:SANS,whiteSpace:"nowrap"}}>確定する</button>
-                          : <div style={{fontSize:11,color:C.g400,fontFamily:SANS}}>{hasWish?"未選択":"希望なし"}</div>}
+                          : <div style={{fontSize:12,color:C.g400,fontFamily:SANS}}>{hasWish?"未選択":"希望なし"}</div>}
                     </div>
                   </div>
                 </td>
@@ -3100,9 +3095,9 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                       const sel = pend[sess].find(x => String(x.staffId) === String(st.id));
                       const night = sess === "night";
                       const base = { display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:1,width:"100%",
-                                     minHeight:34,margin:"2px 0",padding:"4px 3px",borderRadius:9,fontSize:11,fontFamily:SANS,
+                                     minHeight:34,margin:"2px 0",padding:"4px 3px",borderRadius:9,fontSize:12,fontFamily:SANS,
                                      lineHeight:1.2,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums" };
-                      const tag = hasNight && <span style={{fontSize:9,opacity:0.75,fontWeight:600}}>{night?"夜":"昼"}</span>;
+                      const tag = hasNight && <span style={{fontSize:12,opacity:0.75,fontWeight:600}}>{night?"夜":"昼"}</span>;
                       if (isConf) {
                         return c
                           ? <button key={sess} onClick={()=>onExtend(dateStr,sess,c)} aria-label={`${st.name} ${lab(c)}（確定）タップで時間を変更`}
@@ -3120,8 +3115,8 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                             background:sel?(night?C.night:C.espresso):"#fff",color:sel?"#fff":w.submitted?C.espresso:C.g400}}>
                           {tag}
                           <Lab e={sel || w}/>
-                          {adjusted && <span style={{fontSize:9,opacity:0.75,fontWeight:500}}>希望 {lab(w)}</span>}
-                          {!sel && !w.submitted && <span style={{fontSize:9,fontWeight:500}}>未提出</span>}
+                          {adjusted && <span style={{fontSize:12,opacity:0.75,fontWeight:500}}>希望 {lab(w)}</span>}
+                          {!sel && !w.submitted && <span style={{fontSize:12,fontWeight:500}}>未提出</span>}
                         </button>
                       );
                     })}
@@ -3132,7 +3127,7 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                   return (
                 <td style={{...td,fontFamily:SANS,color:short?C.red:isConf?C.green:nSel>0?C.espresso:C.g300,fontWeight:700,background:short?C.redBg:td.background}}>
                   <div style={{fontSize:15,fontVariantNumeric:"tabular-nums"}}>{n || "–"}</div>
-                  {need>0 && <div style={{fontSize:10,fontWeight:600}}>{short?`必要${need}`:`/${need}`}</div>}
+                  {need>0 && <div style={{fontSize:11,fontWeight:600,whiteSpace:"nowrap"}}>{short?`必要${need}`:`/${need}`}</div>}
                 </td>); })()}
               </tr>
             );
@@ -3199,7 +3194,7 @@ function AdoptSheet({ edit, onClose, onSave, onRemove }) {
 function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirmed, staff, onToggle, onAdjust, borderBottom, dateStr, session, onSOS, onCancelSOS, helpReqs }) {
   return (
     <div style={{background:"#fff",borderBottom:borderBottom?`1px solid ${C.g100}`:"none",padding:"8px 16px 12px"}}>
-      <div style={{fontSize:11,fontWeight:700,color:isNight?C.nightAcc:C.amber,fontFamily:SANS,marginBottom:8,display:"flex",alignItems:"center",gap:4}}>
+      <div style={{fontSize:12,fontWeight:700,color:isNight?C.nightAcc:C.amber,fontFamily:SANS,marginBottom:8,display:"flex",alignItems:"center",gap:4}}>
         {label}
         {isConfirmed && <span style={{color:C.green}}> 確定({confirmed.length}名)</span>}
         {!isConfirmed && <span style={{color:C.g400,fontWeight:400}}>（希望{wishes.length}名・選択{pending.length}名）</span>}
@@ -3235,7 +3230,7 @@ function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirme
           {selected && onAdjust && (
             <button onClick={()=>onAdjust(w,selected)} aria-label={`${w.name}の採用時間を調整`}
               style={{width:56,flexShrink:0,borderRadius:12,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",
-                display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2,color:C.mocha,fontFamily:SANS,fontSize:11,fontWeight:700}}>
+                display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2,color:C.mocha,fontFamily:SANS,fontSize:12,fontWeight:700}}>
               <Icon name="clock" size={17}/>時間
             </button>
           )}
@@ -3250,7 +3245,7 @@ function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirme
             borderBottom:i<confirmed.length-1?`1px solid ${C.g100}`:"none"}}>
             <Avatar name={c.name} idx={si} size={26}/>
             <span style={{fontWeight:600,fontSize:13,color:C.espresso,fontFamily:SANS,flex:1}}>{c.name}</span>
-            <span style={{fontSize:10,borderRadius:4,padding:"1px 7px",
+            <span style={{fontSize:12,borderRadius:4,padding:"1px 7px",
               background:isNight?"#1A1F3A":tc.bg,color:isNight?"#A5B4FC":tc.color,
               border:`1px solid ${tc.color}60`,fontFamily:SANS}}>{shiftLabel(c)}</span>
           </div>
@@ -3264,14 +3259,14 @@ function BuilderSession({ label, isNight, wishes, pending, confirmed, isConfirme
             return (
               <div key={s.id} style={{display:"flex",alignItems:"center",gap:3}}>
                 <button onClick={()=>sent ? onCancelSOS(s.id,dateStr,session) : onSOS(s.id,dateStr,session)}
-                  style={{fontSize:11,fontWeight:600,borderRadius:8,padding:"5px 10px",cursor:"pointer",
+                  style={{fontSize:12,fontWeight:600,borderRadius:8,padding:"5px 10px",cursor:"pointer",
                     fontFamily:SANS,border:`1px solid ${sent?"#FCD34D":C.redLight}`,
                     background:sent?"#FEF9C3":C.redBg, color:sent?"#92400E":C.red,
                     transition:"all 0.15s"}}>
                   {sent?`${s.name} 依頼済`:`${s.name}に依頼`}
                 </button>
                 {sent&&(
-                  <span style={{fontSize:9,color:C.g400,fontFamily:SANS}}>← 押すと取消</span>
+                  <span style={{fontSize:12,color:C.g400,fontFamily:SANS}}>← 押すと取消</span>
                 )}
               </div>
             );
@@ -3309,7 +3304,7 @@ function TimeAxis({ sess }) {
     <div style={{position:"relative",height:13,marginBottom:2}}>
       {ticks.map((t, i) => <span key={t} style={{position:"absolute",left:`${((t-lo)/(hi-lo))*100}%`,whiteSpace:"nowrap",
         transform:i===0?"translateX(0)":i===ticks.length-1?"translateX(-100%)":"translateX(-50%)",
-        fontSize:9,color:C.g400,fontFamily:SANS}}>{t}時</span>)}
+        fontSize:12,color:C.g400,fontFamily:SANS}}>{t}時</span>)}
     </div>
   );
 }
@@ -3350,7 +3345,7 @@ function ConfirmedView({ ctx, staffView, userId }) {
     const me = staffView && String(e.staffId) === String(userId);
     return (
       <span key={sess + e.staffId} style={{display:"inline-flex",alignItems:"center",gap:4,margin:"2px 4px 2px 0",padding:"3px 8px",
-        borderRadius:10,fontSize:11,fontFamily:SANS,fontWeight:me?800:600,
+        borderRadius:10,fontSize:12,fontFamily:SANS,fontWeight:me?800:600,
         background:me?C.caramel:"#fff",color:me?"#fff":C.espresso,border:`1px solid ${me?C.caramel:C.latte}`}}>
         {e.name.split(" ")[0]}<span style={{fontWeight:500,opacity:0.85}}>{e.start}-{e.end}</span>
       </span>
@@ -3368,9 +3363,9 @@ function ConfirmedView({ ctx, staffView, userId }) {
             今日（{fmtDs(tStr)}）のメンバー
           </div>
           {tDay.length > 0 && <div style={{marginBottom:4}}>
-            <span style={{fontSize:11,color:C.amber,fontWeight:700,fontFamily:SANS,marginRight:6}}>昼</span>{tDay.map(e => chipFor(e, "d"))}</div>}
+            <span style={{fontSize:12,color:C.amber,fontWeight:700,fontFamily:SANS,marginRight:6}}>昼</span>{tDay.map(e => chipFor(e, "d"))}</div>}
           {tNight.length > 0 && <div>
-            <span style={{fontSize:11,color:C.nightAcc,fontWeight:700,fontFamily:SANS,marginRight:6}}>夜</span>{tNight.map(e => chipFor(e, "n"))}</div>}
+            <span style={{fontSize:12,color:C.nightAcc,fontWeight:700,fontFamily:SANS,marginRight:6}}>夜</span>{tNight.map(e => chipFor(e, "n"))}</div>}
         </div>
       )}
 
@@ -3381,14 +3376,14 @@ function ConfirmedView({ ctx, staffView, userId }) {
         <Icon name="checkCircle" size={22} color={C.green}/>
         <div style={{flex:1}}>
           <div style={{fontWeight:700,color:C.green,fontFamily:SANS,fontSize:14}}>確定シフト</div>
-          <div style={{fontSize:11,color:C.green,fontFamily:SANS,marginTop:1,opacity:0.85}}>
+          <div style={{fontSize:12,color:C.green,fontFamily:SANS,marginTop:1,opacity:0.85}}>
             {staffView ? "同じ時間帯に入る人と、重なる時間が分かります" : "日ごとの確定メンバーと時間帯です"}
           </div>
         </div>
         <div style={{textAlign:"right"}}>
           <div style={{fontFamily:SERIF,fontSize:18,color:C.green,fontWeight:700,lineHeight:1.1}}>
             {staffView ? myDates.length : confDates.length}日</div>
-          <div style={{fontSize:9,color:C.green,fontFamily:SANS}}>{staffView ? "あなたの出勤" : "確定済み"}</div>
+          <div style={{fontSize:12,color:C.green,fontFamily:SANS}}>{staffView ? "あなたの出勤" : "確定済み"}</div>
         </div>
       </div>
 
@@ -3463,7 +3458,7 @@ function ConfirmedSession({ label, entries, staff, sess, myId, staffView, isNigh
       <div style={{display:"flex",alignItems:"center",marginBottom:4}}>
         <div style={{fontSize:12,fontWeight:700,color:isNight?C.nightAcc:C.amber,fontFamily:SANS,flex:1,display:"flex",alignItems:"center",gap:5}}>
           <Icon name={isNight?"moon":"sun"} size={14}/>{label}</div>
-        <div style={{fontSize:10,color:C.g400,fontFamily:SANS}}>
+        <div style={{fontSize:12,color:C.g400,fontFamily:SANS}}>
           {me ? (entries.length > 1 ? `あなた＋${entries.length - 1}名` : "あなた1人") : `${entries.length}名`}
         </div>
       </div>
@@ -3491,7 +3486,7 @@ function ConfirmedSession({ label, entries, staff, sess, myId, staffView, isNigh
             </div>
             <TimeBar e={e} sess={sess} color={isMe ? C.caramel : isNight ? C.nightAcc : C.mocha}/>
             {me && !isMe && (
-              <div style={{fontSize:11,fontFamily:SANS,marginTop:4,color:ov?C.green:C.g400,fontWeight:ov?700:400}}>
+              <div style={{fontSize:12,fontFamily:SANS,marginTop:4,color:ov?C.green:C.g400,fontWeight:ov?700:400}}>
                 {ov ? `あなたと重なる時間：${ov}` : "あなたとは時間が重なりません"}
               </div>
             )}
@@ -3499,7 +3494,7 @@ function ConfirmedSession({ label, entries, staff, sess, myId, staffView, isNigh
         );
       })}
       {me && entries.length === 1 && (
-        <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginTop:6}}>この時間帯は、あなた1人のシフトです。</div>
+        <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginTop:6}}>この時間帯は、あなた1人のシフトです。</div>
       )}
     </div>
   );
@@ -3521,7 +3516,7 @@ function NightSettings({ ctx }) {
         </div>
         <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:3}}>
           {["日","月","火","水","木","金","土"].map(w=>(
-            <div key={w} style={{textAlign:"center",fontSize:11,fontWeight:600,paddingBottom:4,fontFamily:SANS,
+            <div key={w} style={{textAlign:"center",fontSize:12,fontWeight:600,paddingBottom:4,fontFamily:SANS,
               color:w==="日"?C.red:w==="土"?C.nightAcc:C.g400}}>{w}</div>
           ))}
           {cells.map((cell,i)=>{
@@ -3554,7 +3549,7 @@ function NightSettings({ ctx }) {
                 <div style={{fontWeight:700,color:C.espresso}}>{fmtDs(k)}（{jpW(new Date(k).getDay())}）</div>
                 <div style={{fontSize:12,color:C.nightAcc}}>夜の部 開放中</div>
               </div>
-              <Btn variant="outline" onClick={()=>toggle(k)} style={{fontSize:11,padding:"4px 10px",color:C.red,borderColor:C.redLight}}>解除</Btn>
+              <Btn variant="outline" onClick={()=>toggle(k)} style={{fontSize:12,padding:"4px 10px",color:C.red,borderColor:C.redLight}}>解除</Btn>
             </div>
           ))
         }
@@ -3604,8 +3599,8 @@ function DeadlineSettings({ ctx }) {
               <Avatar name={s.name} idx={si} size={34}/>
               <span style={{flex:1,fontWeight:600,fontFamily:SANS,color:C.espresso}}>{s.name}</span>
               {hasExt
-                ?<Btn variant="outline" onClick={()=>revoke(s.id)} style={{fontSize:11,padding:"5px 10px",color:C.red,borderColor:C.redLight}}>許可取消</Btn>
-                :<Btn variant="outline" onClick={()=>grant(s.id)}  style={{fontSize:11,padding:"5px 10px",color:C.amber,borderColor:C.amberLight}}>延長許可</Btn>}
+                ?<Btn variant="outline" onClick={()=>revoke(s.id)} style={{fontSize:12,padding:"5px 10px",color:C.red,borderColor:C.redLight}}>許可取消</Btn>
+                :<Btn variant="outline" onClick={()=>grant(s.id)}  style={{fontSize:12,padding:"5px 10px",color:C.amber,borderColor:C.amberLight}}>延長許可</Btn>}
             </div>
           );
         })}
@@ -3828,12 +3823,12 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 </div>
                 <div style={{display:"flex",gap:8,marginBottom:10}}>
                   {curEntry&&<div style={{flex:1,background:C.paper,borderRadius:8,padding:"8px 10px",fontSize:12,fontFamily:SANS}}>
-                    <div style={{color:C.g400,fontSize:10,marginBottom:2}}>現在</div>
+                    <div style={{color:C.g400,fontSize:12,marginBottom:2}}>現在</div>
                     <div style={{fontWeight:600,color:C.espresso}}>{curEntry.start} 〜 {curEntry.end}</div>
                   </div>}
                   <div style={{color:C.caramel,fontSize:18,alignSelf:"center"}}>→</div>
                   <div style={{flex:1,background:C.amberBg,borderRadius:8,padding:"8px 10px",fontSize:12,fontFamily:SANS,border:`1px solid ${C.amberLight}`}}>
-                    <div style={{color:C.amber,fontSize:10,marginBottom:2}}>依頼時間</div>
+                    <div style={{color:C.amber,fontSize:12,marginBottom:2}}>依頼時間</div>
                     <div style={{fontWeight:700,color:C.mocha}}>{curEntry?.start||"OP"} 〜 {er.reqEnd}</div>
                   </div>
                 </div>
@@ -3885,7 +3880,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 </div>
               </div>
               <div style={{background:C.redBg,borderRadius:8,padding:"6px 10px",marginBottom:10,
-                fontSize:11,color:C.red,fontFamily:SANS}}>
+                fontSize:12,color:C.red,fontFamily:SANS}}>
                 理由：{sr.reason}
               </div>
               <div style={{display:"flex",gap:8}}>
@@ -3927,7 +3922,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                   </div>
               }
               <button onClick={()=>setDeclineInfo(null)}
-                style={{marginTop:8,fontSize:11,color:C.g400,background:"none",border:"none",
+                style={{marginTop:8,fontSize:12,color:C.g400,background:"none",border:"none",
                   cursor:"pointer",fontFamily:SANS,textDecoration:"underline",padding:0}}>
                 閉じる
               </button>
@@ -3953,7 +3948,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 </div>
               )}
               <button onClick={()=>setSentInfo(null)}
-                style={{marginTop:8,fontSize:11,color:C.g400,background:"none",border:"none",
+                style={{marginTop:8,fontSize:12,color:C.g400,background:"none",border:"none",
                   cursor:"pointer",fontFamily:SANS,textDecoration:"underline",padding:0}}>
                 閉じる
               </button>
@@ -3978,7 +3973,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
             </div>
           )}
           <div style={{marginBottom:10}}>
-            <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>対象シフト</div>
+            <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>対象シフト</div>
             {myShifts.length===0
               ?<p style={{fontSize:12,color:C.g400,fontFamily:SANS}}>確定シフトがありません</p>
               :<select style={selectSt} value={selKey} onChange={e=>setSelKey(e.target.value)}>
@@ -4006,7 +4001,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 fontSize:12,color:C.g500,fontFamily:SANS}}>現在：{curEntry.start} 〜 {curEntry.end}</div>}
               <div style={{display:"flex",gap:8,alignItems:"flex-end"}}>
                 <div style={{flex:1}}>
-                  <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>{isExtend?"開始（変更なし）":"新開始"}</div>
+                  <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>{isExtend?"開始（変更なし）":"新開始"}</div>
                   <select style={{...selectSt,opacity:isExtend?0.6:1}} value={startVal} disabled={isExtend}
                     onChange={e=>{
                       const v=e.target.value; setNewStart(v);
@@ -4019,7 +4014,7 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 </div>
                 <div style={{color:C.g400,paddingBottom:12}}>→</div>
                 <div style={{flex:1}}>
-                  <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>{isExtend?"延長後の終了":"新終了"}</div>
+                  <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>{isExtend?"延長後の終了":"新終了"}</div>
                   <select style={selectSt} value={endVal} onChange={e=>setNewEnd(e.target.value)}>
                     {endOpts.length===0
                       ? <option value="">選べる時間がありません</option>
@@ -4028,14 +4023,14 @@ function StaffRequestView({ user, ctx, acceptConfirm, setAcceptConfirm, declineC
                 </div>
               </div>
               {isExtend && endOpts.length===0 && (
-                <div style={{fontSize:11,color:C.amber,fontFamily:SANS,marginTop:6}}>
+                <div style={{fontSize:12,color:C.amber,fontFamily:SANS,marginTop:6}}>
                   終了が「CL（閉店）」のため、これ以上は延長できません。
                 </div>
               )}
             </div>);
           })()}
           <div style={{marginBottom:12}}>
-            <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>
+            <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>
               理由・メモ（必須）
             </div>
             <textarea rows={2} aria-label="理由・メモ" style={{...inputSt,width:"100%",boxSizing:"border-box",minHeight:64,resize:"vertical",fontSize:15,lineHeight:1.5}}
@@ -4288,12 +4283,12 @@ function AdminRequestsView({ ctx, embedded }) {
             </div>
             <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}>
               {curEntry&&<div style={{flex:1,background:C.paper,borderRadius:8,padding:"8px 10px",fontSize:12,fontFamily:SANS}}>
-                <div style={{color:C.g400,fontSize:10}}>現在</div>
+                <div style={{color:C.g400,fontSize:12}}>現在</div>
                 <div style={{fontWeight:600}}>{curEntry.start} 〜 {curEntry.end}</div>
               </div>}
               <div style={{color:C.caramel,fontSize:16}}>→</div>
               <div style={{flex:1,background:"#EEF0FF",borderRadius:8,padding:"8px 10px",fontSize:12,fontFamily:SANS}}>
-                <div style={{color:C.nightAcc,fontSize:10}}>希望</div>
+                <div style={{color:C.nightAcc,fontSize:12}}>希望</div>
                 <div style={{fontWeight:700}}>{cr.newEntry.start} 〜 {cr.newEntry.end}</div>
               </div>
             </div>
@@ -4330,11 +4325,11 @@ function AdminRequestsView({ ctx, embedded }) {
 
 // Badge style constants
 const SBadge = {
-  green: {display:"inline-block",fontSize:10,borderRadius:6,padding:"1px 7px",
+  green: {display:"inline-block",fontSize:12,borderRadius:6,padding:"1px 7px",
     background:C.greenBg,color:C.green,border:`1px solid ${C.greenLight}`,fontFamily:SANS,fontWeight:700},
-  red:   {display:"inline-block",fontSize:10,borderRadius:6,padding:"1px 7px",
+  red:   {display:"inline-block",fontSize:12,borderRadius:6,padding:"1px 7px",
     background:C.redBg,color:C.red,border:`1px solid ${C.redLight}`,fontFamily:SANS,fontWeight:700},
-  amber: {display:"inline-block",fontSize:10,borderRadius:6,padding:"1px 7px",
+  amber: {display:"inline-block",fontSize:12,borderRadius:6,padding:"1px 7px",
     background:C.amberBg,color:C.amber,border:`1px solid ${C.amberLight}`,fontFamily:SANS,fontWeight:700},
 };
 
@@ -4402,13 +4397,13 @@ function AdminSettings({ ctx }) {
       <div style={{display:"flex",alignItems:"center",gap:8,marginBottom:4}}>
         <Icon name="checkCircle" size={22} color={C.green}/>
         <span style={{fontWeight:700,color:C.green,fontSize:14,fontFamily:SANS,flex:1}}>リセットしました</span>
-        <span style={{fontSize:11,color:C.g400,fontFamily:SANS}}>{resetResult.at}</span>
+        <span style={{fontSize:12,color:C.g400,fontFamily:SANS}}>{resetResult.at}</span>
       </div>
       <div style={{fontSize:12,color:C.g600,fontFamily:SANS,lineHeight:1.7}}>
         {resetResult.empty ? "消すデータはありませんでした（すでに空の状態です）。" : "削除：" + resetResult.lines.join("・")}
       </div>
       <button onClick={()=>setResetResult(null)}
-        style={{marginTop:6,fontSize:11,color:C.g400,background:"none",border:"none",cursor:"pointer",fontFamily:SANS,textDecoration:"underline",padding:0}}>閉じる</button>
+        style={{marginTop:6,fontSize:12,color:C.g400,background:"none",border:"none",cursor:"pointer",fontFamily:SANS,textDecoration:"underline",padding:0}}>閉じる</button>
     </div>
   ) : null;
   function startEdit(s) { setEditId(s.id); setEditVal(s.name); }
@@ -4475,7 +4470,7 @@ function AdminSettings({ ctx }) {
               <Avatar name={s.name} idx={i} size={34}/>
               <div style={{flex:1}}>
                 <div style={{fontWeight:600,fontFamily:SANS,color:C.espresso,fontSize:14}}>{s.name}</div>
-                <div style={{fontSize:11,color:s.pin?C.green:C.amber,fontFamily:SANS,marginTop:2}}>
+                <div style={{fontSize:12,color:s.pin?C.green:C.amber,fontFamily:SANS,marginTop:2}}>
                   {s.pin?"PIN設定済み":"未設定"}
                 </div>
               </div>
@@ -4491,14 +4486,14 @@ function AdminSettings({ ctx }) {
       <div style={{background:"#fff",borderRadius:12,padding:"14px",border:`1px solid ${C.latte}`}}>
         <div style={{display:"flex",gap:8,marginBottom:10}}>
           <div style={{flex:1}}>
-            <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>姓（苗字）</div>
+            <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>姓（苗字）</div>
             <input style={{...inputSt,width:"100%",boxSizing:"border-box"}}
               placeholder="例：田中"
               value={newFamily} onChange={e=>setNewFamily(e.target.value)}
               onKeyDown={e=>e.key==="Enter"&&document.getElementById("givenInput")?.focus()}/>
           </div>
           <div style={{flex:1}}>
-            <div style={{fontSize:11,color:C.g400,fontFamily:SANS,marginBottom:4}}>名（名前）</div>
+            <div style={{fontSize:12,color:C.g400,fontFamily:SANS,marginBottom:4}}>名（名前）</div>
             <input id="givenInput" style={{...inputSt,width:"100%",boxSizing:"border-box"}}
               placeholder="例：葵"
               value={newGiven} onChange={e=>setNewGiven(e.target.value)}
@@ -4585,7 +4580,7 @@ function AdminSettings({ ctx }) {
               テストモードに切り替える
             </Btn>
           )}
-          {testMode && <div style={{fontSize:11,color:C.g500,fontFamily:SANS,marginTop:8,lineHeight:1.6}}>
+          {testMode && <div style={{fontSize:12,color:C.g500,fontFamily:SANS,marginTop:8,lineHeight:1.6}}>
             「リセット」でテスト用のスタッフ登録・シフトなどがすべて空に戻り、新規登録からやり直せます。
           </div>}
           <ResetCard where="test"/>
@@ -4730,7 +4725,7 @@ function ChatPane({ myId, toId, toName, messages, input, setInput, onSend, onCan
           const dl = dayLabel(m.id); const showDay = dl && dl!==prevDay; prevDay = dl || prevDay;
           return (
             <div key={m.id}>
-              {showDay && <div style={{textAlign:"center",margin:"10px 0 6px"}}><span style={{fontSize:11,color:C.g500,background:C.paper,borderRadius:999,padding:"3px 10px",fontFamily:SANS}}>{dl}</span></div>}
+              {showDay && <div style={{textAlign:"center",margin:"10px 0 6px"}}><span style={{fontSize:12,color:C.g500,background:C.paper,borderRadius:999,padding:"3px 10px",fontFamily:SANS}}>{dl}</span></div>}
               <div style={{display:"flex",flexDirection:"column",alignItems:isMe?"flex-end":"flex-start"}}>
                 {m.cancelled ? (
                   <div style={{fontSize:12,color:C.g400,fontFamily:SANS,padding:"6px 2px"}}>{isMe?"送信を取り消しました":"メッセージが取り消されました"}</div>
@@ -4740,7 +4735,7 @@ function ChatPane({ myId, toId, toName, messages, input, setInput, onSend, onCan
                       borderRadius:18,borderBottomRightRadius:isMe?6:18,borderBottomLeftRadius:isMe?18:6,
                       background:isMe?C.espresso:m.isHelp?C.redBg:"#fff",color:isMe?"#fff":m.isHelp?C.red:C.espresso,
                       border:isMe?"none":`1px solid ${m.isHelp?C.redLight:C.latte}`}}>{m.text}</div>
-                    <span style={{display:"flex",flexDirection:"column",alignItems:isMe?"flex-end":"flex-start",fontSize:11,color:C.g400,fontFamily:SANS,whiteSpace:"nowrap",paddingBottom:2,lineHeight:1.3}}>
+                    <span style={{display:"flex",flexDirection:"column",alignItems:isMe?"flex-end":"flex-start",fontSize:12,color:C.g400,fontFamily:SANS,whiteSpace:"nowrap",paddingBottom:2,lineHeight:1.3}}>
                       {isMe && m.read && <span style={{color:C.mocha,fontWeight:600}}>既読</span>}
                       <span>{m.ts}</span>
                     </span>
@@ -4752,7 +4747,7 @@ function ChatPane({ myId, toId, toName, messages, input, setInput, onSend, onCan
                         <button onClick={()=>setConfirmId(null)} style={{fontSize:12,border:`1px solid ${C.latte}`,background:"#fff",borderRadius:999,padding:"4px 12px",color:C.g600,cursor:"pointer"}}>やめる</button>
                         <button onClick={()=>{ onCancel(m.id); setConfirmId(null); }} style={{fontSize:12,border:"none",background:C.red,color:"#fff",borderRadius:999,padding:"4px 12px",fontWeight:700,cursor:"pointer"}}>送信を取り消す</button>
                       </div>
-                    : <button onClick={()=>setConfirmId(m.id)} style={{fontSize:11,color:C.g400,background:"none",border:"none",cursor:"pointer",fontFamily:SANS,padding:"3px 2px"}}>取り消す</button>
+                    : <button onClick={()=>setConfirmId(m.id)} style={{fontSize:12,color:C.g400,background:"none",border:"none",cursor:"pointer",fontFamily:SANS,padding:"3px 2px"}}>取り消す</button>
                 )}
               </div>
             </div>
@@ -4848,7 +4843,7 @@ function Avatar({ name, idx, size=32 }) {
 
 function Badge({ children }) {
   return (
-    <span style={{background:C.red,color:"#fff",fontSize:10,fontWeight:700,minWidth:16,height:16,
+    <span style={{background:C.red,color:"#fff",fontSize:12,fontWeight:700,minWidth:16,height:16,
       borderRadius:8,padding:"0 4px",fontFamily:SANS,lineHeight:"16px",textAlign:"center",display:"inline-block"}}>{children}</span>
   );
 }
@@ -4857,14 +4852,14 @@ function DotBadge({ n }) {
   if (!n) return null;
   return (
     <span style={{position:"absolute",top:-4,right:-8,minWidth:17,height:17,padding:"0 4px",borderRadius:9,
-      background:C.red,color:"#fff",fontSize:10,fontWeight:700,lineHeight:"17px",textAlign:"center",
+      background:C.red,color:"#fff",fontSize:12,fontWeight:700,lineHeight:"17px",textAlign:"center",
       fontFamily:SANS,border:"2px solid #fff",boxSizing:"content-box"}}>{n > 99 ? "99+" : n}</span>
   );
 }
 
 function Chip({ children, color, bg }) {
   return (
-    <span style={{fontSize:11,borderRadius:999,padding:"3px 9px",background:bg,color,fontWeight:600,
+    <span style={{fontSize:12,borderRadius:999,padding:"3px 9px",background:bg,color,fontWeight:600,
       border:`1px solid ${color}33`,fontFamily:SANS,whiteSpace:"nowrap"}}>{children}</span>
   );
 }
@@ -4920,7 +4915,7 @@ function AppHeader({ title, sub, left, right }) {
         {left}
         <div style={{flex:1,minWidth:0}}>
           <div className="cafe-title" style={{fontFamily:SANS,fontSize:17,fontWeight:700,color:C.espresso,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{title}</div>
-          {sub && <div style={{fontFamily:SANS,fontSize:11,color:C.g500,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{sub}</div>}
+          {sub && <div style={{fontFamily:SANS,fontSize:12,color:C.g500,marginTop:1,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"ellipsis"}}>{sub}</div>}
         </div>
         <div style={{display:"flex",alignItems:"center",gap:4}}>{right}</div>
       </div>
@@ -4953,7 +4948,7 @@ function TabBar({ tabs, active, onChange, who, role }) {
               <span style={{position:"relative"}}>
                 <Icon name={t.icon} size={23} stroke={on?2.1:1.7}/><DotBadge n={t.badge}/>
               </span>
-              <span style={{fontSize:10.5,fontWeight:on?700:500,letterSpacing:0.2}}>{t.label}</span>
+              <span style={{fontSize:12,fontWeight:on?700:500,letterSpacing:0.2}}>{t.label}</span>
             </button>
           );
         })}
@@ -5367,7 +5362,7 @@ function ConfirmedTable({ ctx, staffView, userId, dates, onCell }) {
   const me = staffView ? String(userId) : null;
   const short = n => { const f = firstName(n); return f.length > 4 ? f.slice(0, 4) : f; };
   const cols = staffView ? [...staff.filter(s=>String(s.id)===me), ...staff.filter(s=>String(s.id)!==me)] : staff;
-  const th = { position:"sticky", top:0, zIndex:2, background:"#FAFAF8", padding:"8px 4px", fontSize:11, color:C.g600, fontFamily:SANS,
+  const th = { position:"sticky", top:0, zIndex:2, background:"#FAFAF8", padding:"8px 4px", fontSize:12, color:C.g600, fontFamily:SANS,
                fontWeight:700, borderBottom:`1px solid ${C.latte}`, textAlign:"center" };
   // 一緒に入る人のまとめ（スタッフ画面）
   const together = {};
@@ -5401,7 +5396,7 @@ function ConfirmedTable({ ctx, staffView, userId, dates, onCell }) {
               <tr key={ds}>
                 <td style={{...td,position:"sticky",left:0,zIndex:1,textAlign:"left",paddingLeft:12,borderRight:`1px solid ${C.g100}`}}>
                   <div style={{fontFamily:SANS,fontSize:14,fontWeight:700,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums",
-                    color:dow===0?C.red:dow===6?C.nightAcc:C.espresso}}>{parseInt(ds.slice(8))}<span style={{fontSize:11,fontWeight:500,marginLeft:2}}>{jpW(dow)}</span></div>
+                    color:dow===0?C.red:dow===6?C.nightAcc:C.espresso}}>{parseInt(ds.slice(8))}<span style={{fontSize:12,fontWeight:500,marginLeft:2}}>{jpW(dow)}</span></div>
                 </td>
                 {cols.map(s => {
                   const isMe = me && String(s.id)===me;
@@ -5418,9 +5413,9 @@ function ConfirmedTable({ ctx, staffView, userId, dates, onCell }) {
                           <Tag key={sess} onClick={onCell ? ()=>onCell(ds, sess, e) : undefined}
                             aria-label={`${e.name} ${ds} ${sessJa(sess)} ${e.start}-${e.end}${ov?`、あなたと${ov}が重なる`:""}`}
                             style={{display:"flex",flexDirection:"column",alignItems:"center",gap:1,width:"100%",boxSizing:"border-box",margin:"2px 0",padding:"4px 3px",
-                              borderRadius:9,border:`1.5px solid ${tone.b}`,background:tone.bg,color:tone.c,fontSize:11,fontWeight:700,fontFamily:SANS,
+                              borderRadius:9,border:`1.5px solid ${tone.b}`,background:tone.bg,color:tone.c,fontSize:12,fontWeight:700,fontFamily:SANS,
                               lineHeight:1.2,fontVariantNumeric:"tabular-nums",cursor:onCell?"pointer":"default"}}>
-                            {nightDays[ds] && <span style={{fontSize:9,opacity:0.75}}>{sess==="night"?"夜":"昼"}</span>}
+                            {nightDays[ds] && <span style={{fontSize:12,opacity:0.75}}>{sess==="night"?"夜":"昼"}</span>}
                             <span>{e.start}</span><span>–{e.end}</span>
                             {(e.added || e.swap) && <span style={{display:"flex",gap:2,marginTop:1}}><EntryTags e={e} compact/></span>}
                           </Tag>
@@ -5431,7 +5426,7 @@ function ConfirmedTable({ ctx, staffView, userId, dates, onCell }) {
                 })}
                 {(() => { const need = sessions.reduce((a,se)=>a+needOf(ctx.staffing,ds,se),0); const short = !staffView && need>0 && n<need;
                   return <td style={{...td,fontFamily:SANS,fontSize:15,fontWeight:700,color:short?C.red:C.espresso,background:short?C.redBg:"#fff"}}>{n}
-                    {short && <div style={{fontSize:10}}>必要{need}</div>}</td>; })()}
+                    {short && <div style={{fontSize:12}}>必要{need}</div>}</td>; })()}
               </tr>
             );
           })}
