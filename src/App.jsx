@@ -179,7 +179,7 @@ function fbPath(key) {
    通知モジュール
    ① 画面内バナー（アプリを開いている間はいつでも確実に出る）
    ② OS通知（許可した端末。サービスワーカー経由で表示）
-   ③ メール通知（EmailJSを設定した場合のみ。ロック画面に届く）
+   ③ プッシュ通知（サーバーから送る。アプリを閉じていてもロック画面に届く）
 ═══════════════════════════════════════════════ */
 const _shownNotifIds = new Set();
 let _notifSeeded = false;
@@ -285,24 +285,6 @@ function handleNotifChange(data) {
       showBrowserNotif("Café Shift", stripEmoji(n.text) || "新しい通知があります", "cafe-" + n.id);
     }
   });
-}
-
-// メール通知（EmailJS）。キーが空なら何もしない
-const EMAILJS = (typeof window !== "undefined" && window.__CAFE_EMAILJS__) ||
-  { service: "", template: "", key: "" };
-const emailEnabled = () => !!(EMAILJS.service && EMAILJS.template && EMAILJS.key);
-const _emailLast = {};
-function sendEmailNotif(toEmail, toName, text, type) {
-  if (!emailEnabled() || !toEmail) return;
-  const k = toEmail + "|" + (type === "chat" ? "chat" : text);
-  const now = Date.now();
-  if (_emailLast[k] && now - _emailLast[k] < (type === "chat" ? 10 * 60000 : 60000)) return; // 連続送信を抑える
-  _emailLast[k] = now;
-  fetch("https://api.emailjs.com/api/v1.0/email/send", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ service_id: EMAILJS.service, template_id: EMAILJS.template, user_id: EMAILJS.key,
-      template_params: { to_email: toEmail, to_name: toName || "", message: text, app_url: location.origin } })
-  }).catch(() => {});
 }
 
 // ───────── Firebase 同期レイヤー ─────────
@@ -667,7 +649,6 @@ function CafeApp() {
   // 表示する年月は端末ごと（誰かが月を切り替えても他の人の画面は変わらない）。初期値は「来月」
   const [year,  setYear]  = useState(() => now.getFullYear() + (now.getMonth() === 11 ? 1 : 0));
   const [month, setMonth] = useState(() => (now.getMonth() + 1) % 12);
-  const [adminEmail, setAdminEmail] = usePersist("adminEmail", "");
 
   // ログイン状態はこの端末に保存（リロードやアプリを閉じても入り直さなくてよい。30日で失効）
   const restored = useState(() => { try {
@@ -856,7 +837,7 @@ function CafeApp() {
     if (u.role === "admin") setView("admin");
     else (goHomeTab("staff"), setView("choose"));
   }
-  function logout() { if (user) removePushSub(user.id); setUser(null); window._cafeCurrentUserId = undefined; setView("login");
+  function logout() { if (user) removePushSub(user.id); if (user && user.role === "admin") aoffForget(); setUser(null); window._cafeCurrentUserId = undefined; setView("login");
     try { localStorage.removeItem(SESSION_KEY()); } catch {} }
   // 削除されたスタッフのログイン状態は解除する（読み込み完了後に判定）
   useEffect(() => {
@@ -897,18 +878,12 @@ function CafeApp() {
     staffing, setStaffing, announces, setAnnounces, openShifts, setOpenShifts,
     year, month, monthKey, prevM, nextM, logout,
     testMode, setTestMode,
-    adminEmail, setAdminEmail,
     openNotifGuide: () => setNotifGuide(true),
   };
   function pushNotif(to, type, text, extra) {
     const nid = Date.now()+Math.random();
     setNotifs(prev=>[...prev,{id:nid,to,type,text,ts:nowTime(),read:false,...(extra||{})}].slice(-300));
     sendPush(to, text, extra && extra.msgId ? "cafe-msg-"+extra.msgId : "cafe-"+nid);
-    // メール通知（設定済みの場合のみ。ロック画面に届く）
-    if (emailEnabled()) {
-      const target = String(to)==="0" ? {email:adminEmail, name:"管理者"} : staff.find(x=>String(x.id)===String(to));
-      if (target && target.email) sendEmailNotif(target.email, target.name, text, type);
-    }
   }
   // expose pushNotif via ctx
   ctx.pushNotif = pushNotif;
@@ -937,12 +912,6 @@ function CafeApp() {
   else if (view === "admin")     screen = <AdminApp ctx={ctx} />;
 
   // 画面の種類に関係なく出す表示（通知バナー・通信エラー・通知設定ガイド）
-  const myEmail = user ? (user.role==="admin" ? adminEmail : (staff.find(x=>String(x.id)===String(user.id))||{}).email) : "";
-  const saveMyEmail = (em) => {
-    if (!user) return;
-    if (user.role==="admin") setAdminEmail(em);
-    else setStaff(prev=>prev.map(x=>String(x.id)===String(user.id)?{...x,email:em}:x));
-  };
   const closeGuide = (snooze) => {
     if (snooze && user) { try { localStorage.setItem("cafeNotifSnooze_" + user.id, String(Date.now())); } catch {} }
     setNotifGuide(false);
@@ -976,7 +945,7 @@ function CafeApp() {
         <SyncBanner state={sync.state} queued={sync.queued} isAdmin={!!user && user.role==="admin"}/>
       )}
       {appReady && notifGuide && user && (
-        <NotifySetup user={user} email={myEmail||""} onSaveEmail={saveMyEmail} onClose={closeGuide}/>
+        <NotifySetup user={user} onClose={closeGuide}/>
       )}
     </>
   );
@@ -999,11 +968,9 @@ function NotifOffBanner({ onOpen }) {
 /* ═══════════════════════════════════════════════
    通知設定ガイド — ログイン後に自動表示 / 🔔メニューからいつでも開ける
 ═══════════════════════════════════════════════ */
-function NotifySetup({ user, email, onSaveEmail, onClose }) {
+function NotifySetup({ user, onClose }) {
   const [perm, setPerm]     = useState(notifPermission());
   const [tested, setTested] = useState(null);   // null:未実施 / true:表示できた / false:失敗
-  const [emailVal, setEmailVal]   = useState(email || "");
-  const [emailSaved, setEmailSaved] = useState(false);
   const ios = isIOS();
   const needsInstall = ios && !isStandalone();     // iPhoneはホーム画面に追加しないと通知できない
 
@@ -1117,24 +1084,6 @@ function NotifySetup({ user, email, onSaveEmail, onClose }) {
           </div>
         )}
 
-        {/* メール通知（EmailJS設定時のみ） */}
-        {emailEnabled() && (
-          <div style={{background:C.paper,borderRadius:14,padding:"12px 14px",marginBottom:12}}>
-            <div style={{fontWeight:700,color:C.espresso,fontSize:13,marginBottom:4}}>メールでも受け取る（任意）</div>
-            <div style={{fontSize:12,color:C.g500,lineHeight:1.6,marginBottom:8}}>
-              アプリを閉じていても、ロック画面にメール通知が届きます。
-            </div>
-            <div style={{display:"flex",gap:8}}>
-              <input type="email" inputMode="email" placeholder="example@gmail.com" value={emailVal}
-                onChange={e=>{setEmailVal(e.target.value); setEmailSaved(false);}}
-                style={{...inputSt,flex:1,minWidth:0}}/>
-              <Btn variant="primary" onClick={()=>{ onSaveEmail(emailVal.trim()); setEmailSaved(true); }}
-                style={{padding:"10px 14px"}}>保存</Btn>
-            </div>
-            {emailSaved && <div style={{marginTop:6,fontSize:12,color:C.green}}>保存しました{emailVal.trim()?"":"（メール通知はオフ）"}</div>}
-          </div>
-        )}
-
         <div style={{fontSize:12,color:C.g400,lineHeight:1.7,marginBottom:14}}>
           通知をオンにすると、アプリを閉じていてもロック画面・通知センター・バナーに届きます。iPhoneでは「設定 → 通知 → Café Shift」でロック画面・通知センター・バナーがオンになっているかも確認してください。
         </div>
@@ -1222,7 +1171,7 @@ function Login({ staff, onLogin, testMode=false, setTestMode=()=>{} }) {
       try { const m = await getMeta(); stored = m && m.adminPin; }
       catch { try { stored = _store && localStorage.getItem("cafeAdminPin:" + _store.hash); } catch {} }
       const ok = stored ? await checkSecret(p, stored) : p === "0000";
-      if (ok) { clearFail(fk); onLogin({id:0,name:"管理者",role:"admin",...(stored?{}:{__needAdminPin:true})}); }
+      if (ok) { clearFail(fk); privateLogin(p); onLogin({id:0,name:"管理者",role:"admin",...(stored?{}:{__needAdminPin:true})}); }
       else { noteFail(fk); setErr(lockedMsg(fk) || "PINが違います"); setPin(""); }
       return;
     }
@@ -1945,7 +1894,8 @@ function StaffCalendar({ user, ctx }) {
   const [sel,   setSel]   = useState(null); // {dateStr,session}
   const deadline       = deadlineOf(deadlines, monthKey);
   const pastDeadline   = deadline && todayStr() > deadline;
-  const hasExtension   = extensions[monthKey]?.[String(user.id)];
+  const extInfo        = extOf(extensions, monthKey, user.id);
+  const hasExtension   = extInfo.active;
   const canSubmit      = !pastDeadline || (pastDeadline && hasExtension);
 
   // 月を切り替えたとき・他の端末/管理者側で内容が変わったときに、画面の下書きを最新に合わせる
@@ -2036,11 +1986,12 @@ function StaffCalendar({ user, ctx }) {
           border:`1px solid ${pastDeadline?(hasExtension?C.amberLight:C.redLight):C.greenLight}`,
           color:pastDeadline?(hasExtension?C.amber:C.red):C.green}}>
           <div style={{fontSize:14,fontWeight:800}}>{pastDeadline
-            ? hasExtension ? "締め切り後ですが、提出・修正が許可されています" : `締め切り（${fmtDs(deadline)}）を過ぎました`
+            ? hasExtension ? (extInfo.until ? `${fmtDs(extInfo.until)}まで延長されています` : "締め切り後ですが、提出・修正が許可されています") : `締め切り（${fmtDs(deadline)}）を過ぎました`
             : `締め切り：${fmtDs(deadline)}（あと${Math.max(0, Math.round((new Date(deadline+"T00:00:00") - new Date(todayStr()+"T00:00:00"))/864e5))}日）`}</div>
           <div style={{fontSize:13,marginTop:2,lineHeight:1.5,color:C.espresso}}>{pastDeadline
-            ? hasExtension ? "管理者が延長を許可しています。今のうちに提出・修正してください" : "希望の追加・修正はできません。変更が必要なときは、チャットで管理者に連絡してください"
+            ? hasExtension ? "管理者が延長しました。この日までに提出・修正してください" : "希望の追加・修正はできません。提出・修正したいときは、管理者に延長をお願いしてください"
             : "締め切りの日までは、提出したあとも何度でも修正できます"}</div>
+          {pastDeadline && !hasExtension && <ExtRequestBox ctx={ctx} user={user} mk={monthKey}/>}
         </div>
       )}
 
@@ -2292,7 +2243,8 @@ function AdminApp({ ctx }) {
              + (ctx.changeReqs||[]).filter(r=>r.status==="pending").length
              + (ctx.extReqs||[]).filter(e=>["accepted","countered","rejected"].includes(e.status)).length
              + asArr(ctx.swapReqs).filter(r=>r.status==="awaiting_admin").length
-             + asArr(ctx.subReqs).filter(r=>r.status==="awaiting_admin").length;
+             + asArr(ctx.subReqs).filter(r=>r.status==="awaiting_admin").length
+             + extRequests(ctx).length;
   const go = (k) => { setSub(null); setTab(k); };
   // 通知からの移動先（旧タブ名にも対応）
   const nav = (k) => {
@@ -2304,6 +2256,7 @@ function AdminApp({ ctx }) {
     night:    { title:"夜の部の営業日", icon:"moon",     desc:"夜の部を開く日を選ぶ" },
     deadline: { title:"提出期限・延長",   icon:"clock",    desc:"今月の締め切りと、遅れた人への延長許可" },
     settings: { title:"スタッフ・設定",   icon:"users",    desc:"スタッフの追加・削除、PIN解除、データ管理" },
+    myoff:    { title:"休み・バックオフィス", icon:"lock", desc:"管理者だけが見られる、自分の休みとバックオフィスの日" },
   };
   const TITLES = { home:"ホーム", build:"シフト作成", confirmed:"確定シフト", chat:"チャット", more: sub ? SUBS[sub].title : "その他" };
 
@@ -2332,7 +2285,7 @@ function AdminApp({ ctx }) {
             <PeriodView ctx={ctx} staffView={false} storeKey="adminHome" title="シフトの見通し" onEdit={(ds,sess,entry)=>setHomeEdit({ds,sess,entry})}/>
             <TodayChanges ctx={ctx}/>
             <div id="sec-approvals"><SwapApprovals ctx={ctx}/></div>
-            <div id="sec-requests">{reqTodo>0 && <AdminRequestsView ctx={ctx} embedded/>}</div>
+            <div id="sec-requests"><ExtRequestList ctx={ctx}/>{reqTodo>0 && <AdminRequestsView ctx={ctx} embedded/>}</div>
           </div>
           <div className="cafe-col">
             <div id="sec-shortage"><ShortageList ctx={ctx} onRecruit={x=>setRecruit(x)}/></div>
@@ -2369,6 +2322,7 @@ function AdminApp({ ctx }) {
       {tab==="more" && sub==="night"    && <NightSettings ctx={ctx}/>}
       {tab==="more" && sub==="deadline" && <DeadlineSettings ctx={ctx}/>}
       {tab==="more" && sub==="settings" && <AdminSettings ctx={ctx}/>}
+      {tab==="more" && sub==="myoff"    && <AdminOffSettings/>}
       </div>
     </div>
     <TabBar active={tab} onChange={go} who="管理者" role="admin" tabs={[
@@ -2428,6 +2382,7 @@ function AdminOverview({ ctx }) {
   }).length;
   const deadline = deadlineOf(deadlines, monthKey);
   const today = todayStr();
+  const [extSheet, setExtSheet] = useState(null);
 
   return (
     <div style={{paddingBottom:32}}>
@@ -2455,9 +2410,8 @@ function AdminOverview({ ctx }) {
         const isSub = Object.values(ms).some(v=>v._submitted||v.day||v.night);
         const dc = Object.keys(ms).length;
         const uf = messages.filter(m=>String(m.from)===String(s.id)&&m.to===0&&!m.read&&!m.cancelled).length;
-        const hasExt = extensions[monthKey]?.[String(s.id)];
-        function grantExt()  { setExtensions(prev=>({...prev,[monthKey]:{...prev[monthKey],[String(s.id)]:true}})); }
-        function revokeExt() { setExtensions(prev=>{const c={...prev};if(c[monthKey]){const r={...c[monthKey]};delete r[String(s.id)];c[monthKey]=r;}return c;}); }
+        const ex = extOf(extensions, monthKey, s.id);
+        const hasExt = ex.active;
         return (
           <div key={s.id} style={{margin:"0 16px 10px",background:"#fff",borderRadius:16,
             boxShadow:"0 2px 8px rgba(29,37,51,0.06)",border:`1px solid ${C.latte}`,overflow:"hidden"}}>
@@ -2467,8 +2421,9 @@ function AdminOverview({ ctx }) {
                 <div style={{display:"flex",alignItems:"center",gap:6,flexWrap:"wrap"}}>
                   <span style={{fontWeight:700,fontSize:15,fontFamily:SANS,color:C.espresso}}>{s.name}</span>
                   {uf>0 && <Badge>{uf}件未読</Badge>}
-                  {hasExt && <span style={{fontSize:12,background:C.amberBg,color:C.amber,
-                    borderRadius:6,padding:"1px 6px",border:`1px solid ${C.amberLight}`,fontFamily:SANS}}>延長許可中</span>}
+                  {hasExt && <span style={{fontSize:12,fontWeight:700,background:C.amberBg,color:C.amber,
+                    borderRadius:6,padding:"1px 6px",border:`1px solid ${C.amberLight}`,fontFamily:SANS}}>{ex.until ? `${md(ex.until)}まで延長中` : "延長中"}</span>}
+                  {ex.requested && <span style={{fontSize:12,fontWeight:700,background:C.redBg,color:C.red,borderRadius:6,padding:"1px 6px",fontFamily:SANS}}>延長のお願いあり</span>}
                 </div>
                 {(()=>{
                   const mConf=confirmed[monthKey]||{};
@@ -2530,16 +2485,16 @@ function AdminOverview({ ctx }) {
                 </>
               );
             })()}
-            {!isSub && deadline && (
+            {deadline && (
               <div style={{padding:"0 16px 12px",display:"flex",gap:8}}>
-                {hasExt
-                  ? <Btn variant="outline" onClick={revokeExt} style={{fontSize:12,padding:"4px 10px",color:C.red,borderColor:C.redLight}}>延長取消</Btn>
-                  : <Btn variant="outline" onClick={grantExt}  style={{fontSize:12,padding:"4px 10px",color:C.amber,borderColor:C.amberLight}}>提出期限を延長許可</Btn>}
+                <Btn variant="outline" onClick={()=>setExtSheet(String(s.id))} style={{fontSize:13,minHeight:38,padding:"4px 12px",color:C.amber,borderColor:C.amberLight}}>{hasExt?"延長の日付を変える":"締め切りを延長する"}</Btn>
+                {hasExt && <Btn variant="outline" onClick={()=>revokeExtension(ctx, monthKey, s.id)} style={{fontSize:13,minHeight:38,padding:"4px 12px",color:C.red,borderColor:C.redLight}}>延長を取り消す</Btn>}
               </div>
             )}
           </div>
         );
       })}
+      {extSheet && <ExtendSheet ctx={ctx} mk={monthKey} staffId={extSheet} onClose={()=>setExtSheet(null)}/>}
     </div>
   );
 }
@@ -2557,6 +2512,8 @@ function ShiftBuilder({ ctx }) {
   const [confEdit, setConfEdit] = useState(null);   // 確定シフトの変更シート
   const [addOpen, setAddOpen] = useState(false);    // シフト追加シート
   const [needDs, setNeedDs] = useState(null);       // 日ごとの必要人数
+  const adminOffDays = useAdminOff().days;          // 管理者の休み・バックオフィス（管理者の画面だけ）
+  const [adminDayDs, setAdminDayDs] = useState(null);
   const [aiResult, setAiResult] = useState(null);
   const [loading, setLoading] = useState(false);
   // Extension request modal
@@ -2771,7 +2728,7 @@ function ShiftBuilder({ ctx }) {
         onClose={(ok)=>{ setAddOpen(false); if(ok){ setBulkMsg(ok==="ask"?"依頼を送りました。返事はホームで確認できます":ok==="open"?"募集を出しました。立候補はホームで確認できます":"シフトを追加しました（本人に通知済み）"); setTimeout(()=>setBulkMsg(null),5000);} }}/>
       <ConfirmedEditSheet edit={confEdit} ctx={ctx} onClose={()=>setConfEdit(null)} onRequestExt={(ds,sess,entry)=>openExtModal(ds,sess,entry)}/>
       <div style={{padding:"0 16px 12px"}}>
-        <Segmented value={mode} onChange={setMode} options={[["grid","一覧表"],["manual","日別"],["ai","AI自動"]]}/>
+        <Segmented value={mode} onChange={setMode} options={[["grid","一覧表"],["manual","日別"]]}/>
       </div>
       {mode==="ai" && (
         <div style={{padding:"0 16px 12px"}}>
@@ -2827,6 +2784,7 @@ function ShiftBuilder({ ctx }) {
 
       {/* ── 一覧表モード：まとめ操作 + 表 ── */}
       {needDs && <NeedSheet ds={needDs} ctx={ctx} onClose={()=>setNeedDs(null)}/>}
+      {adminDayDs && <AdminDaySheet ds={adminDayDs} onClose={()=>setAdminDayDs(null)}/>}
       <AdoptSheet edit={adoptEdit} onClose={()=>setAdoptEdit(null)}
         onSave={(st,en)=>{ setAdopt(adoptEdit.dateStr,adoptEdit.sess,adoptEdit.staffId,{name:adoptEdit.name,start:st,end:en}); setAdoptEdit(null); }}
         onRemove={()=>{ setAdopt(adoptEdit.dateStr,adoptEdit.sess,adoptEdit.staffId,null); setAdoptEdit(null); }}/>
@@ -2864,7 +2822,7 @@ function ShiftBuilder({ ctx }) {
             checked={checked} setChecked={setChecked}
             onCell={onCell}
             needFn={(ds,sess)=>needOf(ctx.staffing,ds,sess)}
-            onNeed={setNeedDs} totals={gridTotals}
+            onNeed={setNeedDs} totals={gridTotals} adminOff={adminOffDays} onAdminDay={setAdminDayDs}
             onReedit={reedit}
             onConfirmDay={(ds)=>{ const n=confirmDates([ds]); if(n){ setBulkMsg(`${fmtDs(ds)}を確定しました`); setTimeout(()=>setBulkMsg(null),5000);} }}
             onExtend={(ds,sess,entry)=>setConfEdit({ds,sess,entry})}/>
@@ -3033,7 +2991,7 @@ function rangeOptions(wish, sess) {
 }
 
 function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed, checked, setChecked,
-                     onCell, onReedit, onExtend, onConfirmDay, needFn, onNeed, totals }) {
+                     onCell, onReedit, onExtend, onConfirmDay, needFn, onNeed, totals, adminOff, onAdminDay }) {
   const short = n => { const f = (n || "").split(" ")[0]; return f.length > 4 ? f.slice(0, 4) : f; };
   const lab = e => `${e.start}-${e.end}`;                  // 例: OP-13:00 / 10:00-CL
   const Lab = ({ e }) => (`${e.start}-${e.end}`.length > 9
@@ -3093,6 +3051,7 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                       <div style={{fontFamily:SANS,fontSize:14,fontWeight:700,color:dcol,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"}}>
                         {parseInt(dateStr.slice(5,7))}/{d}<span style={{fontSize:12,fontWeight:500,marginLeft:2}}>{jpW(dow)}</span>
                         {holidayName(dateStr) && <span title={holidayName(dateStr)} style={{fontSize:11,fontWeight:700,marginLeft:3}}>祝</span>}
+
                       </div>
                       {isConf
                         ? <button onClick={()=>onReedit(dateStr)} aria-label={`${fmtDs(dateStr)}の確定を取り消して編集`}
@@ -3103,6 +3062,11 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                               style={{marginTop:2,fontSize:12,fontWeight:700,border:"none",borderRadius:999,padding:"4px 10px",
                                 background:C.green,color:"#fff",cursor:"pointer",fontFamily:SANS,whiteSpace:"nowrap"}}>確定する</button>
                           : <div style={{fontSize:12,color:C.g400,fontFamily:SANS}}>{hasWish?"未選択":"希望なし"}</div>}
+                      {onAdminDay && (() => { const k = adminDayKind(adminOff && adminOff[dateStr]); return (
+                        <button onClick={()=>onAdminDay(dateStr)} aria-label={`${fmtDs(dateStr)}の自分の予定：${k==="off"?"休み":k==="bo"?"バックオフィス":"なし"}`}
+                          style={{display:"block",marginTop:3,minHeight:24,padding:"0 7px",borderRadius:6,cursor:"pointer",fontFamily:SANS,fontSize:11,fontWeight:800,whiteSpace:"nowrap",
+                            border:`1px ${k?"solid":"dashed"} ${k==="off"?C.espresso:k==="bo"?C.blue:C.g300}`,background:k==="off"?C.espresso:k==="bo"?C.blue:"#fff",color:k?"#fff":C.espresso}}>
+                          {k==="off"?"自分：休み":k==="bo"?"自分：BO":"自分の予定"}</button>); })()}
                     </div>
                   </div>
                 </td>
@@ -3612,11 +3576,10 @@ function DeadlineSettings({ ctx }) {
   useEffect(()=>setInput(deadlines[monthKey]||""),[monthKey]);
   function save() { if(!input) return; setDeadlines(prev=>({...prev,[monthKey]:input})); }
   function clear() { setDeadlines(prev=>{const c={...prev};delete c[monthKey];return c;}); setInput(""); }
-  function grant(id)  { setExtensions(prev=>({...prev,[monthKey]:{...prev[monthKey],[String(id)]:true}})); }
-  function revoke(id) { setExtensions(prev=>{const c={...prev};if(c[monthKey]){const r={...c[monthKey]};delete r[String(id)];c[monthKey]=r;}return c;}); }
   const eff = deadlineOf(deadlines, monthKey);
   const pastDeadline = eff && todayStr() > eff;
   const rule = Number(deadlines._rule) || 0;
+  const [extSheet, setExtSheet] = useState(null);
   const setRule = v => setDeadlines(prev => { const c = { ...prev }; if (!v) delete c._rule; else c._rule = v; return c; });
   const unsub = staff.filter(s=>!Object.values(shifts[monthKey]?.[String(s.id)]||{}).some(v=>v._submitted));
   return (
@@ -3646,24 +3609,26 @@ function DeadlineSettings({ ctx }) {
           </div>
         )}
       </div>
-      {unsub.length>0&&(<>
-        <SectionLabel>未提出スタッフへの延長許可</SectionLabel>
-        {unsub.map((s,i)=>{
-          const si=ctx.staff.findIndex(x=>x.id===s.id);
-          const hasExt=extensions[monthKey]?.[s.id];
-          return(
-            <div key={s.id} style={{background:"#fff",borderRadius:12,padding:"12px 14px",marginBottom:8,
-              display:"flex",alignItems:"center",gap:10,border:`1px solid ${C.latte}`}}>
-              <Avatar name={s.name} idx={si} size={34}/>
-              <span style={{flex:1,fontWeight:600,fontFamily:SANS,color:C.espresso}}>{s.name}</span>
-              {hasExt
-                ?<Btn variant="outline" onClick={()=>revoke(s.id)} style={{fontSize:12,padding:"5px 10px",color:C.red,borderColor:C.redLight}}>許可取消</Btn>
-                :<Btn variant="outline" onClick={()=>grant(s.id)}  style={{fontSize:12,padding:"5px 10px",color:C.amber,borderColor:C.amberLight}}>延長許可</Btn>}
+      <SectionLabel right={<button onClick={()=>setExtSheet("pick")} style={{display:"flex",alignItems:"center",gap:4,minHeight:36,border:"none",background:"none",color:C.mocha,fontWeight:700,fontSize:14,cursor:"pointer",fontFamily:SANS}}><Icon name="plus" size={16}/>延長する人を選ぶ</button>}>締め切りの延長</SectionLabel>
+      <div style={{fontSize:13,color:C.espresso,lineHeight:1.6,margin:"0 4px 8px"}}>延長した人だけ、決めた日まで提出・修正できます。お願いがなくても、管理者から延長できます。</div>
+      {staff.map(s=>{
+        const si=ctx.staff.findIndex(x=>x.id===s.id);
+        const ex=extOf(extensions, monthKey, s.id);
+        const sub=!unsub.some(u=>u.id===s.id);
+        return(
+          <div key={s.id} style={{background:"#fff",borderRadius:12,padding:"12px 14px",marginBottom:8,display:"flex",alignItems:"center",gap:10,border:`1px solid ${ex.requested?C.amber:C.latte}`,flexWrap:"wrap"}}>
+            <Avatar name={s.name} idx={si} size={34}/>
+            <div style={{flex:1,minWidth:120}}>
+              <div style={{fontWeight:700,fontFamily:SANS,color:C.espresso,fontSize:15}}>{s.name}</div>
+              <div style={{fontSize:13,fontWeight:700,fontFamily:SANS,color:ex.active?C.amber:ex.requested?C.red:sub?C.green:C.espresso}}>
+                {ex.active ? (ex.until ? `${md(ex.until)}まで延長中` : "延長中") : ex.requested ? `延長のお願いあり${ex.note?`：${ex.note}`:""}` : sub ? "提出済み" : "未提出"}</div>
             </div>
-          );
-        })}
-      </>)}
-      {unsub.length===0&&<EmptyMsg>全スタッフ提出済みです</EmptyMsg>}
+            <Btn variant="outline" onClick={()=>setExtSheet(String(s.id))} style={{fontSize:13,minHeight:38,padding:"4px 12px",color:C.amber,borderColor:C.amberLight}}>{ex.active?"日付を変える":"延長する"}</Btn>
+            {ex.active && <Btn variant="outline" onClick={()=>revokeExtension(ctx, monthKey, s.id)} style={{fontSize:13,minHeight:38,padding:"4px 12px",color:C.red,borderColor:C.redLight}}>取り消す</Btn>}
+          </div>
+        );
+      })}
+      {extSheet && <ExtendSheet ctx={ctx} mk={monthKey} staffId={extSheet==="pick"?null:extSheet} onClose={()=>setExtSheet(null)}/>}
     </div>
   );
 }
@@ -5152,6 +5117,7 @@ const NOTIF_NAV = {
   open:      "request",
   announce:  "home",
   remind:    "calendar",
+  extask:    "deadline",
 };
 const NOTIF_META = {
   chat:      { icon:"chat",        color:C.blue,  bg:C.blueBg },
@@ -5169,6 +5135,7 @@ const NOTIF_META = {
   open:      { icon:"users",       color:C.green, bg:C.greenBg },
   announce:  { icon:"bell",        color:C.espresso, bg:C.paper },
   remind:    { icon:"clock",       color:C.amber, bg:C.amberBg },
+  extask:    { icon:"clock",       color:C.amber, bg:C.amberBg },
 };
 // 先頭の絵文字を取り除く（アイコンは種類から付けるため）
 const stripEmoji = t => String(t||"").replace(/^(?:[\u{1F300}-\u{1FAFF}\u{2600}-\u{27BF}\u{2B00}-\u{2BFF}\u{2190}-\u{21FF}\u{FE0F}\u{200D}]+\s*)+/u, "");
@@ -5879,7 +5846,9 @@ function StaffHome({ user, ctx, go }) {
           <span>
             <span style={{display:"block",fontSize:16,fontWeight:800}}>{nm+1}月の希望</span>
             <span style={{display:"block",fontSize:12,color:submitted?C.green:C.amber,fontWeight:700,marginTop:2}}>
-              {submitted ? "提出済み" : dl ? (dlLeft >= 0 ? `未提出・締め切りまで${dlLeft}日` : "未提出・締め切りを過ぎました") : "未提出"}</span>
+              {(() => { const ex = extOf(ctx.extensions, nmk, me);
+                if (ex.active && dlLeft !== null && dlLeft < 0) return submitted ? `提出済み・${ex.until ? md(ex.until) + "まで" : ""}修正できます` : `延長中・${ex.until ? md(ex.until) + "まで" : "今のうちに"}提出できます`;
+                return submitted ? "提出済み" : dl ? (dlLeft >= 0 ? `未提出・締め切りまで${dlLeft}日` : ex.requested ? "延長をお願い中" : "未提出・締め切りを過ぎました") : "未提出"; })()}</span>
           </span>
         </button>
       </div>
@@ -6090,6 +6059,308 @@ const confEntriesOf = (ctx, ds) => {
 };
 const monthDates = (y, m) => { const n = daysIn(y, m); const a = []; for (let d = 1; d <= n; d++) a.push(mkDs(y, m, d)); return a; };
 
+/* ═══════════════════════════════════════════════
+   希望の締め切りの延長
+   extensions[月]["スタッフID"] = true（期限なし・旧形式）
+                              | { until:"YYYY-MM-DD" }            … 延長中（この日まで）
+                              | { requested:true, reqAt, note }    … スタッフからのお願い（返事待ち）
+                              | { declined:true, at }              … 見送り
+═══════════════════════════════════════════════ */
+function extOf(extensions, mk, id) {
+  const v = ((extensions || {})[mk] || {})[String(id)];
+  if (!v) return { active: false };
+  if (v === true) return { active: true, until: "" };
+  const t = todayStr();
+  return { active: !!v.until && t <= v.until, until: v.until || "", expired: !!v.until && t > v.until,
+    requested: !!v.requested && !v.until, declined: !!v.declined, note: v.note || "", reqAt: v.reqAt };
+}
+const monthJa = mk => `${+mk.slice(5)}月`;
+function grantExtension(ctx, mk, id, until) {
+  ctx.setExtensions(prev => ({ ...prev, [mk]: { ...((prev || {})[mk] || {}), [String(id)]: { until, grantedAt: Date.now() } } }));
+  ctx.pushNotif(String(id), "remind", `${monthJa(mk)}の希望の締め切りを${md(until)}まで延長しました。この日までに提出・修正してください`);
+}
+function revokeExtension(ctx, mk, id) {
+  ctx.setExtensions(prev => { const c = { ...(prev || {}) }; if (c[mk]) { const r = { ...c[mk] }; delete r[String(id)]; c[mk] = r; } return c; });
+}
+function declineExtension(ctx, mk, id) {
+  ctx.setExtensions(prev => ({ ...prev, [mk]: { ...((prev || {})[mk] || {}), [String(id)]: { declined: true, at: Date.now() } } }));
+  ctx.pushNotif(String(id), "remind", `${monthJa(mk)}の希望の締め切りの延長は見送りになりました。管理者に確認してください`);
+}
+// スタッフからのお願い（全月）
+function extRequests(ctx) {
+  const out = [];
+  Object.entries(ctx.extensions || {}).forEach(([mk, m]) => Object.entries(m || {}).forEach(([id, v]) => {
+    if (v && v.requested && !v.until) { const s = ctx.staff.find(x => String(x.id) === String(id)); if (s) out.push({ mk, id, name: s.name, note: v.note || "", reqAt: v.reqAt }); }
+  }));
+  return out.sort((a, b) => (a.reqAt || 0) - (b.reqAt || 0));
+}
+
+// 管理者：延長を設定する（申請がなくても、対象の人を選んで設定できる）
+function ExtendSheet({ ctx, mk, staffId, onClose }) {
+  const [sid, setSid] = useState(staffId ? String(staffId) : "");
+  const [until, setUntil] = useState(addDays(todayStr(), 3));
+  const [err, setErr] = useState("");
+  const cur = sid ? extOf(ctx.extensions, mk, sid) : null;
+  const dl = deadlineOf(ctx.deadlines, mk);
+  function save() {
+    if (!sid) { setErr("延長する人を選んでください"); return; }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(until) || until < todayStr()) { setErr("今日以降の日付を選んでください"); return; }
+    grantExtension(ctx, mk, sid, until); onClose(true);
+  }
+  return (
+    <Sheet open onClose={() => onClose(false)} title={`${monthJa(mk)}の締め切りを延長`} footer={<Btn full onClick={save}>{until ? `${md(until)}まで延長する` : "延長する"}</Btn>}>
+      <div style={{fontSize:14,color:C.espresso,lineHeight:1.6,marginBottom:12}}>
+        {dl ? `この月の締め切りは${fmtDs(dl)}です。` : ""}選んだ人だけ、延長した日まで希望の提出・修正ができます。本人に通知が届きます。</div>
+      <label style={{display:"block",fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS}}>延長する人
+        <select aria-label="延長する人" value={sid} onChange={e => { setSid(e.target.value); setErr(""); }} style={{...selectSt,marginTop:4}} disabled={!!staffId}>
+          <option value="">選んでください</option>
+          {ctx.staff.map(s => <option key={s.id} value={String(s.id)}>{s.name}</option>)}
+        </select></label>
+      {cur && cur.requested && <div style={{fontSize:14,color:C.espresso,background:C.paper,borderRadius:10,padding:"8px 10px",marginTop:10,lineHeight:1.5}}>本人からのお願い{cur.note ? `：${cur.note}` : "（理由なし）"}</div>}
+      {cur && cur.active && cur.until && <div style={{fontSize:14,fontWeight:700,color:C.amber,marginTop:10}}>今は{md(cur.until)}まで延長中です。日付を変えて保存できます。</div>}
+      <label style={{display:"block",fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS,marginTop:12}}>いつまで延長するか
+        <input type="date" aria-label="延長する日" value={until} min={todayStr()} onChange={e => { setUntil(e.target.value); setErr(""); }} style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
+      <div style={{display:"flex",gap:6,marginTop:8}}>
+        {[1, 3, 7].map(n => <button key={n} onClick={() => setUntil(addDays(todayStr(), n))}
+          style={{flex:1,minHeight:38,borderRadius:10,border:`1px solid ${until === addDays(todayStr(), n) ? C.espresso : C.g200}`,background:until === addDays(todayStr(), n) ? C.espresso : "#fff",
+            color:until === addDays(todayStr(), n) ? "#fff" : C.espresso,fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>{n === 1 ? "明日まで" : `${n}日後まで`}</button>)}
+      </div>
+      {err && <ErrMsg>{err}</ErrMsg>}
+    </Sheet>
+  );
+}
+
+// 管理者ホーム：延長のお願い
+function ExtRequestList({ ctx }) {
+  const list = extRequests(ctx);
+  const [sheet, setSheet] = useState(null);
+  if (!list.length) return null;
+  const def = addDays(todayStr(), 3);
+  return (
+    <div style={{padding:"0 16px"}}>
+      <SectionLabel>締め切り延長のお願い（{list.length}）</SectionLabel>
+      {list.map(x => (
+        <div key={x.mk + x.id} style={{...cardSt,padding:"12px 14px",marginBottom:8,border:`1.5px solid ${C.amber}`}}>
+          <div style={{fontSize:15,fontWeight:800,color:C.espresso}}>{x.name}さん・{monthJa(x.mk)}の希望</div>
+          <div style={{fontSize:14,color:C.espresso,marginTop:4,lineHeight:1.5}}>{x.note ? `理由：${x.note}` : "理由の記入はありません"}</div>
+          <div style={{display:"flex",gap:8,marginTop:10}}>
+            <Btn onClick={() => grantExtension(ctx, x.mk, x.id, def)} style={{flex:2,minHeight:42,fontSize:14}}>{md(def)}まで延長</Btn>
+            <Btn variant="outline" onClick={() => setSheet(x)} style={{flex:1,minHeight:42,fontSize:13}}>日付を選ぶ</Btn>
+            <Btn variant="outline" onClick={() => declineExtension(ctx, x.mk, x.id)} style={{flex:1,minHeight:42,fontSize:13,color:C.red,borderColor:C.redLight}}>見送る</Btn>
+          </div>
+        </div>
+      ))}
+      {sheet && <ExtendSheet ctx={ctx} mk={sheet.mk} staffId={sheet.id} onClose={() => setSheet(null)}/>}
+    </div>
+  );
+}
+
+// スタッフ：締め切り後に延長をお願いする
+function ExtRequestBox({ ctx, user, mk }) {
+  const e = extOf(ctx.extensions, mk, user.id);
+  const [note, setNote] = useState(""); const [open, setOpen] = useState(false);
+  if (e.active) return null;
+  if (e.requested) return <div style={{marginTop:8,fontSize:14,fontWeight:700,color:C.espresso}}>延長をお願いしました。管理者の返事を待っています。</div>;
+  function send() {
+    ctx.setExtensions(prev => ({ ...prev, [mk]: { ...((prev || {})[mk] || {}), [String(user.id)]: { requested: true, reqAt: Date.now(), note: note.trim() } } }));
+    ctx.pushNotif("0", "extask", `${user.name}さんから${monthJa(mk)}の希望の締め切り延長のお願い${note.trim() ? `：${note.trim()}` : ""}`);
+    setOpen(false);
+  }
+  return (
+    <div style={{marginTop:10}}>
+      {e.declined && <div style={{fontSize:13,fontWeight:700,color:C.red,marginBottom:6}}>前回のお願いは見送りになりました。</div>}
+      {!open
+        ? <Btn onClick={() => setOpen(true)} style={{minHeight:42,fontSize:14}}>管理者に延長をお願いする</Btn>
+        : <div>
+            <textarea aria-label="延長のお願いの理由" rows={2} value={note} onChange={ev => setNote(ev.target.value)} placeholder="例：試験の日程が決まらず遅れました（任意）"
+              style={{...inputSt,width:"100%",boxSizing:"border-box",minHeight:60,resize:"vertical",fontSize:15,lineHeight:1.5,color:C.espresso}}/>
+            <div style={{display:"flex",gap:8,marginTop:8}}>
+              <Btn variant="outline" onClick={() => setOpen(false)} style={{flex:1,minHeight:42}}>やめる</Btn>
+              <Btn onClick={send} style={{flex:2,minHeight:42}}>お願いを送る</Btn>
+            </div>
+          </div>}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════
+   管理者だけの休み（スタッフの端末には送らない）
+   保存先はサーバー（/api/private）だけが知っている。管理者PINを確かめて受け取った合言葉で読み書きする
+═══════════════════════════════════════════════ */
+const _aoff = { days: null, need: false, loading: false, subs: new Set() };
+const aoffKey = () => `cafeAdminTok:${NS()}`;
+const aoffEmit = () => _aoff.subs.forEach(f => f());
+const privPost = body => fetch("/api/private", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ ns: NS(), ...body }) });
+async function aoffLoad(force) {
+  if (!_store || _aoff.loading || (_aoff.days && !force)) return;
+  let tok = null; try { tok = localStorage.getItem(aoffKey()); } catch {}
+  if (!tok) { _aoff.need = true; aoffEmit(); return; }
+  _aoff.loading = true;
+  try {
+    const r = await privPost({ action: "get", token: tok });
+    if (r.status === 401) { try { localStorage.removeItem(aoffKey()); } catch {} _aoff.need = true; }
+    else if (r.ok) { _aoff.days = (await r.json()).offDays || {}; _aoff.need = false; }
+  } catch {}
+  _aoff.loading = false; aoffEmit();
+}
+// 管理者PINで合言葉を受け取る（ログイン時に自動で呼ぶ）。戻り値はHTTPの状態
+async function privateLogin(pin) {
+  try {
+    const r = await privPost({ action: "login", pin: String(pin) });
+    if (!r.ok) return r.status;
+    const { token } = await r.json();
+    try { localStorage.setItem(aoffKey(), token); } catch {}
+    _aoff.need = false; await aoffLoad(true); return 200;
+  } catch { return 0; }
+}
+function aoffForget() { try { localStorage.removeItem(aoffKey()); } catch {} _aoff.days = null; _aoff.need = false; }
+async function aoffSave(days) {
+  const prev = _aoff.days; _aoff.days = days; aoffEmit();
+  let tok = null; try { tok = localStorage.getItem(aoffKey()); } catch {}
+  try { const r = await privPost({ action: "put", token: tok, offDays: days }); if (r.ok) return true; } catch {}
+  _aoff.days = prev; aoffEmit(); return false;
+}
+// 管理者の予定を1日分だけ変える（kind: "off"=休み / "bo"=バックオフィス / ""=なし）
+function setAdminDay(ds, kind) {
+  const n = { ...(_aoff.days || {}) };
+  if (kind) n[ds] = { note: "", kind }; else delete n[ds];
+  return aoffSave(n);
+}
+const adminDayKind = v => v ? (v.kind === "bo" ? "bo" : "off") : "";
+function useAdminOff(enabled = true) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    if (!enabled) return;
+    const f = () => tick(x => x + 1); _aoff.subs.add(f); aoffLoad();
+    return () => { _aoff.subs.delete(f); };
+  }, [enabled]);
+  return enabled ? { days: _aoff.days || {}, ready: !!_aoff.days, need: _aoff.need } : { days: {}, ready: false, need: false };
+}
+
+
+// シフト作成の表から：その日の自分（管理者）の予定を選ぶ
+function AdminDaySheet({ ds, onClose }) {
+  const { days, ready, need } = useAdminOff();
+  const [err, setErr] = useState("");
+  const cur = adminDayKind(days[ds]);
+  async function pick(k) { setErr(""); if (await setAdminDay(ds, k)) onClose(); else setErr("保存できませんでした。もう一度押してください"); }
+  const opt = (k, label, col) => (
+    <button key={k || "none"} onClick={()=>pick(k)} aria-pressed={cur===k}
+      style={{flex:1,minHeight:56,borderRadius:12,cursor:"pointer",fontFamily:SANS,fontSize:15,fontWeight:800,
+        border:`2px solid ${cur===k ? col : C.g200}`,background:cur===k ? col : "#fff",color:cur===k ? "#fff" : C.espresso}}>{label}</button>
+  );
+  return (
+    <Sheet open onClose={onClose} title={`${dsLabel(ds)} の自分の予定`}>
+      <div style={{fontSize:14,color:C.espresso,lineHeight:1.6,marginBottom:12}}>管理者だけが見られます。スタッフには表示されず、通知もされません。</div>
+      {need && !ready ? <PinUnlock/> : !ready ? <div style={{fontSize:14,color:C.espresso}}>読み込み中…</div> : (
+        <div style={{display:"flex",gap:8}}>{opt("", "なし", C.espresso)}{opt("off", "休み", C.espresso)}{opt("bo", "バックオフィス", C.blue)}</div>
+      )}
+      {err && <ErrMsg>{err}</ErrMsg>}
+    </Sheet>
+  );
+}
+function PinUnlock() {
+  const [pin, setPin] = useState(""); const [err, setErr] = useState(""); const [busy, setBusy] = useState(false);
+  async function unlock() {
+    if (pin.length < 4) { setErr("4桁のPINを入れてください"); return; }
+    setBusy(true); setErr("");
+    const st = await privateLogin(pin);
+    setBusy(false); setPin("");
+    if (st !== 200) setErr(st === 403 ? "PINが違います" : st === 429 ? "まちがいが続いたため、5分ほど待ってからお試しください" : "うまく開けませんでした。もう一度お試しください");
+  }
+  return (
+    <div>
+      <div style={{fontSize:15,fontWeight:800,color:C.espresso,marginBottom:8}}>管理者PINを入れて開く</div>
+      <div style={{display:"flex",gap:8}}>
+        <input type="password" inputMode="numeric" autoComplete="off" maxLength={4} aria-label="管理者PIN" value={pin}
+          onChange={e => { setPin(e.target.value.replace(/\D/g, "").slice(0, 4)); setErr(""); }} onKeyDown={e => e.key === "Enter" && unlock()}
+          style={{...inputSt,flex:1,minWidth:0,fontSize:20,letterSpacing:8,textAlign:"center"}}/>
+        <Btn onClick={unlock} disabled={busy}>開く</Btn>
+      </div>
+      {err && <ErrMsg>{err}</ErrMsg>}
+    </div>
+  );
+}
+
+function AdminOffSettings() {
+  const { days, ready, need } = useAdminOff();
+  const off = {}, bo = {}; Object.entries(days).forEach(([ds, v]) => { if (v && v.kind === "bo") bo[ds] = true; else off[ds] = true; });
+  const [mode, setMode] = useState("off");
+  const t = todayStr();
+  const [ym, setYm] = useState(() => t.slice(0, 7));
+  const [saveErr, setSaveErr] = useState("");
+  const y = +ym.slice(0, 4), m = +ym.slice(5) - 1;
+  const dates = monthDates(y, m);
+  const move = d => { const x = new Date(y, m + d, 1); setYm(mkDs(x.getFullYear(), x.getMonth(), 1).slice(0, 7)); };
+  // 押した日を、選んでいる種類にする（もう一度押すと外れる）。休みとバックオフィスは同じ日に重ねない
+  async function toggle(ds, kind = mode) {
+    const cur = days[ds] ? (days[ds].kind === "bo" ? "bo" : "off") : "";
+    setSaveErr(""); if (!(await setAdminDay(ds, cur === kind ? "" : kind))) setSaveErr("保存できませんでした。電波の良いところでもう一度押してください");
+  }
+
+  const upcoming = Object.keys(days).filter(ds => ds >= t).sort();
+  const monthCount = dates.filter(ds => off[ds]).length, boCount = dates.filter(ds => bo[ds]).length;
+  return (
+    <div style={{padding:"16px 16px 32px"}}>
+      <div style={{...cardSt,padding:"12px 14px",display:"flex",gap:10,alignItems:"flex-start",marginBottom:14}}>
+        <Icon name="lock" size={20} color={C.espresso}/>
+        <div style={{fontSize:14,color:C.espresso,lineHeight:1.6}}>休みとバックオフィスの日は<b>管理者だけ</b>が見られます。スタッフの画面には出ず、スタッフの端末にも送られません。シフト作成の表からも選べます。</div>
+      </div>
+      {need && !ready ? (
+        <div style={{...cardSt,padding:"16px"}}><PinUnlock/></div>
+      ) : !ready ? (
+        <div style={{fontSize:14,color:C.espresso,padding:"12px 4px"}}>読み込み中…</div>
+      ) : (<>
+        <div style={{...cardSt,padding:"12px 12px 14px"}}>
+          <div style={{display:"flex",alignItems:"center",gap:8}}>
+            <button aria-label="前の月" onClick={() => move(-1)} style={{width:40,height:40,borderRadius:12,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:C.espresso}}><Icon name="left" size={18}/></button>
+            <div style={{flex:1,textAlign:"center"}}>
+              <div style={{fontSize:16,fontWeight:800,color:C.espresso}}>{y}年{m + 1}月</div>
+              <div style={{fontSize:13,fontWeight:700,color:C.espresso}}>休み {monthCount}日・バックオフィス {boCount}日</div>
+            </div>
+            <button aria-label="次の月" onClick={() => move(1)} style={{width:40,height:40,borderRadius:12,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:C.espresso}}><Icon name="right" size={18}/></button>
+          </div>
+          <div style={{marginTop:10}}>
+            <Segmented value={mode} onChange={setMode} options={[["off","休みを入れる"],["bo","バックオフィスを入れる"]]}/>
+          </div>
+          <div style={{display:"flex",gap:14,flexWrap:"wrap",marginTop:8,fontSize:13,fontWeight:700,color:C.espresso}}>
+            <span style={{display:"inline-flex",alignItems:"center",gap:5}}><span style={{width:14,height:14,borderRadius:4,background:C.espresso}}/>休み</span>
+            <span style={{display:"inline-flex",alignItems:"center",gap:5}}><span style={{width:14,height:14,borderRadius:4,background:C.blue}}/>BO＝バックオフィス</span>
+          </div>
+          <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:4,marginTop:10}}>
+            {["日","月","火","水","木","金","土"].map((w, i) => <div key={w} style={{textAlign:"center",fontSize:12,fontWeight:700,color:i === 0 ? C.red : i === 6 ? C.nightAcc : C.espresso}}>{w}</div>)}
+            {Array.from({ length: dsDow(dates[0]) }).map((_, i) => <div key={"e" + i}/>)}
+            {dates.map(ds => { const isOff = !!off[ds], isBo = !!bo[ds]; const today = ds === t; const fill = isOff ? C.espresso : isBo ? C.blue : "#fff"; return (
+              <button key={ds} onClick={() => toggle(ds)} aria-pressed={isOff || isBo}
+                aria-label={`${md(ds)}：${isOff ? "休み" : isBo ? "バックオフィス" : "予定なし"}（押すと${mode === "bo" ? (isBo ? "バックオフィスを外す" : "バックオフィスにする") : (isOff ? "休みを外す" : "休みにする")}）`}
+                style={{minHeight:54,borderRadius:10,cursor:"pointer",fontFamily:SANS,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:2,padding:0,
+                  border:today ? `2px solid ${C.caramel}` : `1px solid ${isOff || isBo ? fill : C.g200}`,background:fill}}>
+                <span style={{fontSize:15,fontWeight:800,color:isOff || isBo ? "#fff" : dayColor(ds),fontVariantNumeric:"tabular-nums"}}>{+ds.slice(8)}</span>
+                {isOff && <span style={{fontSize:11,fontWeight:800,color:"#fff"}}>休み</span>}
+                {isBo && <span style={{fontSize:11,fontWeight:800,color:"#fff"}}>BO</span>}
+                {!isOff && !isBo && holidayName(ds) && <span style={{fontSize:10,fontWeight:700,color:C.red}}>祝</span>}
+              </button>
+            ); })}
+          </div>
+          <div style={{fontSize:13,color:C.espresso,marginTop:8}}>上で選んだ種類が、押した日に入ります。もう一度押すと外れます。</div>
+          {saveErr && <ErrMsg>{saveErr}</ErrMsg>}
+        </div>
+        <SectionLabel>これからの休み・バックオフィス（{upcoming.length}日）</SectionLabel>
+        <div style={{...cardSt}}>
+          {upcoming.length === 0 && <div style={{padding:"14px",fontSize:14,color:C.espresso}}>まだありません</div>}
+          {upcoming.map((ds, k) => (
+            <div key={ds} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 14px",borderTop:k ? `1px solid ${C.g100}` : "none"}}>
+              <span style={{fontSize:12,fontWeight:800,color:"#fff",background:off[ds] ? C.espresso : C.blue,borderRadius:999,padding:"2px 9px",whiteSpace:"nowrap"}}>{off[ds] ? "休み" : "バックオフィス"}</span>
+              <span style={{flex:1,fontSize:15,fontWeight:700,color:dayColor(ds),fontVariantNumeric:"tabular-nums"}}>{dsLabel(ds)}{holidayName(ds) ? ` ${holidayName(ds)}` : ""}{ds === t ? "・今日" : ""}</span>
+              <button onClick={() => toggle(ds, off[ds] ? "off" : "bo")} aria-label={`${md(ds)}の${off[ds] ? "休み" : "バックオフィス"}を外す`} style={{minHeight:36,minWidth:48,border:`1px solid ${C.redLight}`,borderRadius:10,background:"#fff",color:C.red,fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>外す</button>
+            </div>
+          ))}
+        </div>
+      </>)}
+    </div>
+  );
+}
+
 /* ─── 提出の締め切り：月ごとに決めた日、なければ「毎月のルール（前月の◯日）」 ─── */
 function deadlineOf(deadlines, mk) {
   const d = deadlines || {};
@@ -6160,7 +6431,7 @@ function AdminCounts({ ctx, unsubCount }) {
   const t = todayStr();
   const approvals = asArr(ctx.swapReqs).filter(r => r.status === "awaiting_admin").length + asArr(ctx.subReqs).filter(r => r.status === "awaiting_admin").length;
   const reqs = asArr(ctx.absences).filter(a => a.status === "pending").length + asArr(ctx.changeReqs).filter(r => r.status === "pending").length
-    + asArr(ctx.extReqs).filter(e => ["accepted", "countered", "rejected"].includes(e.status)).length;
+    + asArr(ctx.extReqs).filter(e => ["accepted", "countered", "rejected"].includes(e.status)).length + extRequests(ctx).length;
   const waiting = asArr(ctx.offers).filter(o => o.status === "pending" && o.ds >= t).length + asArr(ctx.openShifts).filter(o => o.status === "open" && o.ds >= t).length;
   const mConf = ctx.confirmed[ctx.monthKey] || {};
   const short = shortageDays(ctx).filter(x => { const d = mConf[x.ds]; return d && (asArr(d.day).length || asArr(d.night).length); }).length;
@@ -6213,6 +6484,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
   const [anchor, setAnchor] = useState(t);
   const dates = periodDates(range, anchor);
   const me = String(userId);
+  const aoff = useAdminOff(!staffView).days;   // 管理者の休み（管理者の画面だけ）
   const lo = Math.min(SESS_RANGE.day[0], SESS_RANGE.night[0]), hi = Math.max(SESS_RANGE.day[1], SESS_RANGE.night[1]);
   const pct = h => `${((h - lo) / (hi - lo)) * 100}%`;
   const ticks = []; for (let h = Math.ceil(lo); h <= Math.floor(hi); h += 3) ticks.push(h);
@@ -6309,6 +6581,8 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
                     <div style={{fontSize:16,fontWeight:800,fontVariantNumeric:"tabular-nums",lineHeight:1.2}}>{md(ds)}</div>
                     <div style={{fontSize:12,fontWeight:700}}>{jpW(dsDow(ds))}{today ? "・今日" : ""}</div>
                     {hol && <div style={{fontSize:11,fontWeight:700,lineHeight:1.2}}>{hol}</div>}
+                    {adminDayKind(aoff[ds]) === "off" && <div style={{display:"inline-block",marginTop:2,fontSize:11,fontWeight:800,color:"#fff",background:C.espresso,borderRadius:999,padding:"0 6px"}}>自分休み</div>}
+                    {adminDayKind(aoff[ds]) === "bo" && <div style={{display:"inline-block",marginTop:2,fontSize:11,fontWeight:800,color:"#fff",background:C.blue,borderRadius:999,padding:"0 6px"}} title="自分のバックオフィスの日">BO</div>}
                   </div>
                   <div style={{position:"relative",minWidth:0,overflow:"hidden"}}>
                     {ticks.map(h => <span key={h} style={{position:"absolute",left:pct(h),top:0,bottom:0,width:1,background:C.g100}}/>)}
@@ -6339,7 +6613,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
                     style={{minHeight:72,padding:"4px 3px",borderRadius:9,cursor:"pointer",fontFamily:SANS,textAlign:"left",display:"flex",flexDirection:"column",gap:1,minWidth:0,
                       border:(x.dayUndecided || x.nightUndecided) ? `1.5px dashed ${C.amber}` : today ? `2px solid ${C.caramel}` : `1px solid ${C.g200}`,
                       background:mineHere ? "#F3DFC4" : (x.dayUndecided || x.nightUndecided) ? C.amberBg : short ? C.redBg : "#fff"}}>
-                    <span style={{fontSize:13,fontWeight:800,color:dayColor(ds),fontVariantNumeric:"tabular-nums"}}>{+ds.slice(8)}</span>
+                    <span style={{fontSize:13,fontWeight:800,color:dayColor(ds),fontVariantNumeric:"tabular-nums"}}>{+ds.slice(8)}{adminDayKind(aoff[ds]) === "off" && <span style={{marginLeft:3,fontSize:10,fontWeight:800,color:"#fff",background:C.espresso,borderRadius:4,padding:"0 3px"}}>休</span>}{adminDayKind(aoff[ds]) === "bo" && <span style={{marginLeft:3,fontSize:10,fontWeight:800,color:"#fff",background:C.blue,borderRadius:4,padding:"0 3px"}}>BO</span>}</span>
                     {(x.dayUndecided || x.nightUndecided) && <span style={{fontSize:11,fontWeight:800,color:C.amber}}>未確定</span>}
                     {x.closed && <span style={{fontSize:11,fontWeight:700,color:C.espresso}}>休み</span>}
                     {all.slice(0, 3).map((e, i) => <span key={i} style={{fontSize:11,fontWeight:String(e.staffId) === me ? 800 : 600,color:C.espresso,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"clip"}}>
@@ -6350,7 +6624,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
                 );
               })}
             </div>
-            <div style={{fontSize:12,color:C.espresso,marginTop:8}}>日付を押すと、その週の時間帯が見られます。</div>
+            <div style={{fontSize:12,color:C.espresso,marginTop:8}}>日付を押すと、その週の時間帯が見られます。{!staffView && dates.some(ds => adminDayKind(aoff[ds]) === "bo") ? "BO＝自分のバックオフィスの日（管理者だけに表示）。" : ""}</div>
           </div>
         )}
       </div>
