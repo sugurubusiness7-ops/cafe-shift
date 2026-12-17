@@ -1,6 +1,6 @@
 // 毎日 18:00（日本時間）ごろに Vercel が呼び出す自動リマインド
 //  ・明日シフトがある人へ「明日 10:00〜15:00 シフトです」
-//  ・希望の締め切りが今日／明日で、まだ提出していない人へリマインド
+//  ・希望の締め切りが3日後／明日／今日で、まだ提出していない人へリマインド（最大3回）
 const { registryPath, fbGet, vapidFromEnv, sendToUsers, FB_URL } = require("./_send.js");
 
 const arr = v => Array.isArray(v) ? v.filter(Boolean) : (v && typeof v === "object" ? Object.values(v).filter(Boolean) : []);
@@ -40,10 +40,11 @@ async function runStore(ns, vapid) {
   };
   for (const mk of mks) {
     const dl = dlOf(mk);
-    if (dl !== today && dl !== tomorrow) continue;
+    const in3 = jstDate(3);
+    if (dl !== today && dl !== tomorrow && dl !== in3) continue;
     const shifts = (await fbGet(`${ns}/shifts/${mk}`)) || {};
     const unsub = staff.filter(s => !Object.values(shifts[String(s.id)] || {}).some(v => v && v._submitted));
-    const when = dl === today ? "今日" : "明日";
+    const when = dl === today ? "今日" : dl === tomorrow ? "明日" : "3日後";
     for (const s of unsub) {
       const r = await sendToUsers(ns, [String(s.id)], { title: "Café Shift", body: `${parseInt(mk.slice(5))}月のシフト希望の締め切りは${when}（${md(dl)}）です。まだ提出されていません`, tag: `cafe-dl-${mk}-${dl}`, url: "/" }, vapid);
       out.deadline += r.sent;
