@@ -27,7 +27,19 @@ async function runStore(ns, vapid) {
   // 提出締め切り
   const deadlines = (await fbGet(`${ns}/deadlines`)) || {};
   const staff = arr(await fbGet(`${ns}/staff`));
-  for (const [mk, dl] of Object.entries(deadlines)) {
+  // 月ごとに決めた締め切り＋「毎月の締め切り（前月の◯日）」
+  const rule = Number(deadlines._rule) || 0;
+  const mks = new Set(Object.keys(deadlines).filter(k => /^\d{4}-\d{2}$/.test(k)));
+  for (let i = 0; i < 3; i++) { const d = new Date(Date.UTC(+today.slice(0, 4), +today.slice(5, 7) - 1 + i, 1)); mks.add(d.toISOString().slice(0, 7)); }
+  const dlOf = mk => {
+    if (deadlines[mk]) return deadlines[mk];
+    if (!rule) return "";
+    const p = new Date(Date.UTC(+mk.slice(0, 4), +mk.slice(5, 7) - 2, 1));
+    const last = new Date(Date.UTC(p.getUTCFullYear(), p.getUTCMonth() + 1, 0)).getUTCDate();
+    return `${p.toISOString().slice(0, 7)}-${String(Math.min(rule, last)).padStart(2, "0")}`;
+  };
+  for (const mk of mks) {
+    const dl = dlOf(mk);
     if (dl !== today && dl !== tomorrow) continue;
     const shifts = (await fbGet(`${ns}/shifts/${mk}`)) || {};
     const unsub = staff.filter(s => !Object.values(shifts[String(s.id)] || {}).some(v => v && v._submitted));
