@@ -646,6 +646,7 @@ function CafeApp() {
   const [staffing,   setStaffing]   = usePersist("staffing",   {});   // 曜日ごとの必要人数
   const [announces,  setAnnounces]  = usePersist("announces",  []);   // お知らせ
   const [openShifts, setOpenShifts] = usePersist("openShifts", []);   // 空きシフトの募集
+  const [wishAsks,   setWishAsks]   = usePersist("wishAsks",   []);   // 管理者からの希望のお願い（スタッフにも見える）
   // 表示する年月は端末ごと（誰かが月を切り替えても他の人の画面は変わらない）。初期値は「来月」
   const [year,  setYear]  = useState(() => now.getFullYear() + (now.getMonth() === 11 ? 1 : 0));
   const [month, setMonth] = useState(() => (now.getMonth() + 1) % 12);
@@ -875,7 +876,7 @@ function CafeApp() {
     changeReqs, setChangeReqs,
     extReqs, setExtReqs,
     subReqs, setSubReqs, swapReqs, setSwapReqs, offers, setOffers,
-    staffing, setStaffing, announces, setAnnounces, openShifts, setOpenShifts,
+    staffing, setStaffing, announces, setAnnounces, openShifts, setOpenShifts, wishAsks, setWishAsks,
     year, month, monthKey, prevM, nextM, logout,
     testMode, setTestMode,
     openNotifGuide: () => setNotifGuide(true),
@@ -1995,6 +1996,7 @@ function StaffCalendar({ user, ctx }) {
         </div>
       )}
 
+      <WishAskBanner ctx={ctx} mk={monthKey}/>
       {/* ステータスバナー：提出前/提出済み/確定済み */}
       {!submitted && (
         <div style={{margin:"0 16px 12px",padding:"10px 14px",borderRadius:12,
@@ -2062,19 +2064,21 @@ function StaffCalendar({ user, ctx }) {
             // 確定済みかどうかチェック
             const confDay   = myConfirmedDates[dateStr+"_day"];
             const confNight = myConfirmedDates[dateStr+"_night"];
+            const asked = !confDay && !cv.day && askOf(ctx, dateStr);
             return (
               <div key={dateStr} style={{display:"flex",flexDirection:"column",gap:2}}>
-                <button onClick={() => toggleSession(dateStr,"day")} style={{
+                <button onClick={() => toggleSession(dateStr,"day")} aria-label={`${md(dateStr)}${asked?"（管理者からのお願いの日）":""}`} style={{
                   width:"100%",aspectRatio:"1",borderRadius:8,display:"flex",flexDirection:"column",
                   alignItems:"center",justifyContent:"center",gap:1,
-                  background:confDay?C.greenBg:cv.day?dc.bg:"#fff",
+                  background:confDay?C.greenBg:cv.day?dc.bg:asked?"#FBF3E7":"#fff",
                   border:isSelD?`2px solid ${confDay?C.green:dc.color}`:
                     confDay?`2px solid ${C.green}`:
-                    cv.day?`1.5px solid ${dc.color}60`:"1px solid #EDE5D8",
+                    cv.day?`1.5px solid ${dc.color}60`:asked?`1.5px dashed ${C.caramel}`:"1px solid #EDE5D8",
                   cursor:locked?"not-allowed":"pointer",fontFamily:SANS,
-                  color:dow===0?C.red:dow===6?C.nightAcc:C.espresso,
+                  color:dayColor(dateStr),
                 }}>
-                  <span style={{fontSize:12,fontWeight:(cv.day||confDay)?700:400}}>{d}</span>
+                  <span style={{fontSize:12,fontWeight:(cv.day||confDay||asked)?700:400}}>{d}</span>
+                  {asked && <span style={{fontSize:11,color:C.mocha,fontWeight:800,lineHeight:1}}>お願い</span>}
                   {confDay && <span style={{fontSize:12,color:C.green,fontWeight:800,lineHeight:1}}>確定</span>}
                   {!confDay && cv.day && <span style={{fontSize:12,color:dc.color,fontWeight:800,lineHeight:1}}>
                     {cv.day.start}
@@ -2322,7 +2326,7 @@ function AdminApp({ ctx }) {
       {tab==="more" && sub==="night"    && <NightSettings ctx={ctx}/>}
       {tab==="more" && sub==="deadline" && <DeadlineSettings ctx={ctx}/>}
       {tab==="more" && sub==="settings" && <AdminSettings ctx={ctx}/>}
-      {tab==="more" && sub==="myoff"    && <AdminOffSettings/>}
+      {tab==="more" && sub==="myoff"    && <AdminOffSettings ctx={ctx}/>}
       </div>
     </div>
     <TabBar active={tab} onChange={go} who="管理者" role="admin" tabs={[
@@ -2770,6 +2774,7 @@ function ShiftBuilder({ ctx }) {
           </div>
         );
       })()}
+      <WishAskAdmin ctx={ctx}/>
       {/* Filter toggle */}
       <div style={{padding:"0 16px 10px",display:"flex",gap:6}}>
         {[["all","全日表示"],["wishes","希望あり"],["confirmed","確定済み"]].map(([v,l])=>(
@@ -2822,7 +2827,7 @@ function ShiftBuilder({ ctx }) {
             checked={checked} setChecked={setChecked}
             onCell={onCell}
             needFn={(ds,sess)=>needOf(ctx.staffing,ds,sess)}
-            onNeed={setNeedDs} totals={gridTotals} adminOff={adminOffDays} onAdminDay={setAdminDayDs}
+            onNeed={setNeedDs} totals={gridTotals} adminOff={adminOffDays} onAdminDay={setAdminDayDs} askFn={ds=>askOf(ctx, ds)}
             onReedit={reedit}
             onConfirmDay={(ds)=>{ const n=confirmDates([ds]); if(n){ setBulkMsg(`${fmtDs(ds)}を確定しました`); setTimeout(()=>setBulkMsg(null),5000);} }}
             onExtend={(ds,sess,entry)=>setConfEdit({ds,sess,entry})}/>
@@ -2991,7 +2996,7 @@ function rangeOptions(wish, sess) {
 }
 
 function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed, checked, setChecked,
-                     onCell, onReedit, onExtend, onConfirmDay, needFn, onNeed, totals, adminOff, onAdminDay }) {
+                     onCell, onReedit, onExtend, onConfirmDay, needFn, onNeed, totals, adminOff, onAdminDay, askFn }) {
   const short = n => { const f = (n || "").split(" ")[0]; return f.length > 4 ? f.slice(0, 4) : f; };
   const lab = e => `${e.start}-${e.end}`;                  // 例: OP-13:00 / 10:00-CL
   const Lab = ({ e }) => (`${e.start}-${e.end}`.length > 9
@@ -3051,6 +3056,7 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                       <div style={{fontFamily:SANS,fontSize:14,fontWeight:700,color:dcol,whiteSpace:"nowrap",fontVariantNumeric:"tabular-nums"}}>
                         {parseInt(dateStr.slice(5,7))}/{d}<span style={{fontSize:12,fontWeight:500,marginLeft:2}}>{jpW(dow)}</span>
                         {holidayName(dateStr) && <span title={holidayName(dateStr)} style={{fontSize:11,fontWeight:700,marginLeft:3}}>祝</span>}
+                        {askFn && askFn(dateStr) && <span title="スタッフに希望をお願いしている日" style={{fontSize:10,fontWeight:800,marginLeft:4,color:"#fff",background:C.caramel,borderRadius:4,padding:"0 4px"}}>お願い</span>}
 
                       </div>
                       {isConf
@@ -5789,7 +5795,10 @@ function StaffHome({ user, ctx, go }) {
       <Icon name="right" size={17} color={C.g300}/>
     </button>
   );
+  const myAsks = activeAsks(ctx).filter(a => { const mine = Object.keys((ctx.shifts[a.start.slice(0,7)]||{})[me]||{}).concat(Object.keys((ctx.shifts[a.end.slice(0,7)]||{})[me]||{}));
+    return !mine.some(ds => ds >= a.start && ds <= a.end) && !upcoming.some(x => x.ds >= a.start && x.ds <= a.end); });
   const todos = [
+    ...myAsks.map(a => row("bell", C.mocha, "#FBF3E7", `管理者からのお願い：${askRange(a)}`, a.note, () => go("calendar"))),
     incomingSwaps > 0 && row("swap", C.nightAcc, "#EEF0F8", `交代の依頼が${incomingSwaps}件届いています`, "引き受けるか返事をしましょう", () => go("request"), incomingSwaps),
     subCount > 0 && row("sos", C.red, C.redBg, `代理の募集が${subCount}件あります`, "入れる人を探しています", () => go("request"), subCount),
     openCount > 0 && row("users", C.green, C.greenBg, `募集中のシフトが${openCount}件あります`, "入れそうなら立候補できます", () => go("request"), openCount),
@@ -6282,7 +6291,8 @@ function PinUnlock() {
   );
 }
 
-function AdminOffSettings() {
+function AdminOffSettings({ ctx }) {
+  const [askFor, setAskFor] = useState(null);
   const { days, ready, need } = useAdminOff();
   const off = {}, bo = {}; Object.entries(days).forEach(([ds, v]) => { if (v && v.kind === "bo") bo[ds] = true; else off[ds] = true; });
   const [mode, setMode] = useState("off");
@@ -6352,11 +6362,106 @@ function AdminOffSettings() {
             <div key={ds} style={{display:"flex",alignItems:"center",gap:10,padding:"10px 14px",borderTop:k ? `1px solid ${C.g100}` : "none"}}>
               <span style={{fontSize:12,fontWeight:800,color:"#fff",background:off[ds] ? C.espresso : C.blue,borderRadius:999,padding:"2px 9px",whiteSpace:"nowrap"}}>{off[ds] ? "休み" : "バックオフィス"}</span>
               <span style={{flex:1,fontSize:15,fontWeight:700,color:dayColor(ds),fontVariantNumeric:"tabular-nums"}}>{dsLabel(ds)}{holidayName(ds) ? ` ${holidayName(ds)}` : ""}{ds === t ? "・今日" : ""}</span>
+              {!askOf(ctx, ds)
+                ? <button onClick={() => setAskFor(ds)} aria-label={`${md(ds)}の希望をスタッフにお願いする`} style={{minHeight:36,padding:"0 10px",border:`1px solid ${C.caramel}`,borderRadius:10,background:"#fff",color:C.mocha,fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS,whiteSpace:"nowrap"}}>希望をお願い</button>
+                : <span style={{fontSize:12,fontWeight:800,color:C.mocha,whiteSpace:"nowrap"}}>お願い中</span>}
               <button onClick={() => toggle(ds, off[ds] ? "off" : "bo")} aria-label={`${md(ds)}の${off[ds] ? "休み" : "バックオフィス"}を外す`} style={{minHeight:36,minWidth:48,border:`1px solid ${C.redLight}`,borderRadius:10,background:"#fff",color:C.red,fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>外す</button>
             </div>
           ))}
         </div>
       </>)}
+      {askFor && <WishAskSheet ctx={ctx} defStart={askFor} defEnd={askFor} onClose={() => setAskFor(null)}/>}
+    </div>
+  );
+}
+
+/* ═══════════════════════════════════════════════
+   希望のお願い：管理者が「この日に入れる人がいると助かります」をスタッフに伝える
+   wishAsks = [{ id, start, end, note, createdAt }]  … スタッフにも見える（管理者の休みの内容は入れない）
+═══════════════════════════════════════════════ */
+const ASK_DEFAULT = "この期間に入れる人がいると助かります。希望を出してもらえるとうれしいです";
+const askRange = a => a.start === a.end ? dsLabel(a.start) : `${dsLabel(a.start)}〜${dsLabel(a.end)}`;
+const activeAsks = ctx => asArr(ctx.wishAsks).filter(a => a && a.end >= todayStr()).sort((a, b) => a.start.localeCompare(b.start));
+const askOf = (ctx, ds) => activeAsks(ctx).find(a => a.start <= ds && ds <= a.end) || null;
+
+function WishAskSheet({ ctx, onClose, defStart, defEnd }) {
+  const [st, setSt] = useState(defStart || addDays(todayStr(), 7));
+  const [en, setEn] = useState(defEnd || defStart || addDays(todayStr(), 7));
+  const [note, setNote] = useState(ASK_DEFAULT); const [notify, setNotify] = useState(true); const [err, setErr] = useState("");
+  function save() {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(st) || !/^\d{4}-\d{2}-\d{2}$/.test(en)) { setErr("日付を選んでください"); return; }
+    if (en < st) { setErr("終わりの日は、始まりの日より後にしてください"); return; }
+    if (en < todayStr()) { setErr("今日以降の日付を選んでください"); return; }
+    const a = { id: Date.now(), start: st, end: en, note: note.trim() || ASK_DEFAULT, createdAt: Date.now() };
+    ctx.setWishAsks(prev => [...asArr(prev).filter(x => x && x.end >= addDays(todayStr(), -60)), a]);
+    if (notify) ctx.staff.forEach(s => ctx.pushNotif(String(s.id), "remind", `管理者からのお願い：${askRange(a)} に入れる人を探しています。${a.note}`));
+    onClose(true);
+  }
+  return (
+    <Sheet open onClose={() => onClose(false)} title="希望をお願いする" footer={<Btn full onClick={save}>{notify ? "スタッフに伝える（通知する）" : "スタッフに伝える"}</Btn>}>
+      <div style={{fontSize:14,color:C.espresso,lineHeight:1.6,marginBottom:12}}>スタッフの「希望提出」の画面に表示され、カレンダーのその日に印がつきます。休みの予定そのものは見せません。</div>
+      <div style={{display:"flex",gap:10}}>
+        <label style={{flex:1,fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS}}>始まりの日
+          <input type="date" aria-label="お願いの始まりの日" value={st} onChange={e => { setSt(e.target.value); if (en < e.target.value) setEn(e.target.value); setErr(""); }} style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
+        <label style={{flex:1,fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS}}>終わりの日
+          <input type="date" aria-label="お願いの終わりの日" value={en} min={st} onChange={e => { setEn(e.target.value); setErr(""); }} style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
+      </div>
+      <label style={{display:"block",fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS,marginTop:12}}>スタッフへのひとこと
+        <textarea aria-label="お願いのひとこと" rows={3} value={note} onChange={e => setNote(e.target.value)}
+          style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4,minHeight:80,resize:"vertical",fontSize:15,lineHeight:1.5,color:C.espresso}}/></label>
+      <label style={{display:"flex",alignItems:"center",gap:10,marginTop:12,fontSize:15,fontWeight:700,color:C.espresso,cursor:"pointer",minHeight:44}}>
+        <input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} style={{width:22,height:22}}/>全員に通知する</label>
+      {err && <ErrMsg>{err}</ErrMsg>}
+    </Sheet>
+  );
+}
+
+// 管理者：出しているお願いの一覧（シフト作成の画面の上）
+function WishAskAdmin({ ctx }) {
+  const [open, setOpen] = useState(false);
+  const list = activeAsks(ctx);
+  const cnt = a => ctx.staff.filter(s => Object.keys(((ctx.shifts[a.start.slice(0, 7)] || {})[String(s.id)]) || {}).concat(Object.keys(((ctx.shifts[a.end.slice(0, 7)] || {})[String(s.id)]) || {}))
+    .some(ds => ds >= a.start && ds <= a.end)).length;
+  return (
+    <div style={{padding:"0 16px 10px"}}>
+      <div style={{...cardSt,padding:"10px 14px",border:`1.5px solid ${list.length ? C.caramel : C.latte}`}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <Icon name="bell" size={18} color={C.caramel}/>
+          <div style={{flex:1,fontSize:15,fontWeight:800,color:C.espresso}}>希望のお願い{list.length ? `（${list.length}）` : ""}</div>
+          <Btn variant="outline" onClick={() => setOpen(true)} style={{minHeight:38,fontSize:13,padding:"0 12px",gap:4}}><Icon name="plus" size={15}/>お願いする</Btn>
+        </div>
+        {list.length === 0 && <div style={{fontSize:13,color:C.espresso,marginTop:6,lineHeight:1.5}}>「この日に入れる人がいると助かる」日を、希望提出の画面でスタッフに伝えられます。</div>}
+        {list.map(a => (
+          <div key={a.id} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0 2px",borderTop:`1px solid ${C.g100}`,marginTop:8}}>
+            <div style={{flex:1,minWidth:0}}>
+              <div style={{fontSize:14,fontWeight:800,color:C.espresso,fontVariantNumeric:"tabular-nums"}}>{askRange(a)}</div>
+              <div style={{fontSize:13,color:C.espresso,lineHeight:1.5}}>{a.note}</div>
+              <div style={{fontSize:12,fontWeight:700,color:C.green}}>この期間に希望を出した人：{cnt(a)}人</div>
+            </div>
+            <button onClick={() => ctx.setWishAsks(prev => asArr(prev).filter(x => x && x.id !== a.id))} aria-label={`${askRange(a)}のお願いを取り下げる`}
+              style={{minHeight:36,padding:"0 10px",border:`1px solid ${C.redLight}`,borderRadius:10,background:"#fff",color:C.red,fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS,whiteSpace:"nowrap"}}>取り下げる</button>
+          </div>
+        ))}
+      </div>
+      {open && <WishAskSheet ctx={ctx} onClose={() => setOpen(false)}/>}
+    </div>
+  );
+}
+
+// スタッフ：希望提出の画面に出すお願い
+function WishAskBanner({ ctx, mk }) {
+  const list = activeAsks(ctx).filter(a => a.start.slice(0, 7) <= mk && a.end.slice(0, 7) >= mk);
+  if (!list.length) return null;
+  return (
+    <div style={{margin:"0 16px 12px",padding:"12px 14px",borderRadius:14,background:"#FBF3E7",border:`1.5px solid ${C.caramel}`}}>
+      {list.map((a, i) => (
+        <div key={a.id} style={{marginTop:i ? 10 : 0}}>
+          <div style={{display:"flex",alignItems:"center",gap:6,fontSize:13,fontWeight:800,color:C.mocha}}><Icon name="bell" size={15}/>管理者からのお願い</div>
+          <div style={{fontSize:16,fontWeight:800,color:C.espresso,marginTop:2,fontVariantNumeric:"tabular-nums"}}>{askRange(a)}</div>
+          <div style={{fontSize:14,color:C.espresso,lineHeight:1.6}}>{a.note}</div>
+        </div>
+      ))}
+      <div style={{fontSize:12,fontWeight:700,color:C.mocha,marginTop:8}}>カレンダーの「お願い」の日です。入れそうなら希望を出してください。</div>
     </div>
   );
 }
@@ -6588,7 +6693,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
                     {ticks.map(h => <span key={h} style={{position:"absolute",left:pct(h),top:0,bottom:0,width:1,background:C.g100}}/>)}
                     {x.day.slice().sort((a, b) => toHour(a.start, "day") - toHour(b.start, "day")).map(e => bar(ds, "day", e))}
                     {x.night.slice().sort((a, b) => toHour(a.start, "night") - toHour(b.start, "night")).map(e => bar(ds, "night", e))}
-                    {x.dayUndecided && undecidedBox("未確定", staffView ? "シフトはまだ決まっていません" : `希望 ${x.wishes}人・必要 ${x.needD}人`)}
+                    {x.dayUndecided && undecidedBox("未確定", staffView ? (askOf(ctx, ds) ? "管理者が希望を募集中です" : "シフトはまだ決まっていません") : `希望 ${x.wishes}人・必要 ${x.needD}人${askOf(ctx, ds) ? "・お願い中" : ""}`)}
                     {!x.dayUndecided && x.nightUndecided && <div style={{marginTop:4}}>{undecidedBox("夜の部 未確定", staffView ? "" : `必要 ${x.needN}人`)}</div>}
                     {x.closed && <div style={{position:"relative",display:"inline-block",background:C.paper,borderRadius:8,fontSize:13,fontWeight:700,color:C.espresso,padding:"4px 10px"}}>お休み</div>}
                     {!x.closed && !x.future && !x.day.length && !x.night.length && <div style={{position:"relative",display:"inline-block",background:"#fff",fontSize:13,color:C.espresso,padding:"4px 6px"}}>シフトなし</div>}
