@@ -646,7 +646,8 @@ function CafeApp() {
   const [staffing,   setStaffing]   = usePersist("staffing",   {});   // 曜日ごとの必要人数
   const [announces,  setAnnounces]  = usePersist("announces",  []);   // お知らせ
   const [openShifts, setOpenShifts] = usePersist("openShifts", []);   // 空きシフトの募集
-  const [wishAsks,   setWishAsks]   = usePersist("wishAsks",   []);   // 管理者からの希望のお願い（スタッフにも見える）
+  const [wishAsks,   setWishAsks]   = usePersist("wishAsks",   []);
+  const [dayMemos,   setDayMemos]   = usePersist("dayMemos",   {});   // 日ごとのメモ（全員へ・個人へ）   // 管理者からの希望のお願い（スタッフにも見える）
   // 表示する年月は端末ごと（誰かが月を切り替えても他の人の画面は変わらない）。初期値は「来月」
   const [year,  setYear]  = useState(() => now.getFullYear() + (now.getMonth() === 11 ? 1 : 0));
   const [month, setMonth] = useState(() => (now.getMonth() + 1) % 12);
@@ -876,7 +877,7 @@ function CafeApp() {
     changeReqs, setChangeReqs,
     extReqs, setExtReqs,
     subReqs, setSubReqs, swapReqs, setSwapReqs, offers, setOffers,
-    staffing, setStaffing, announces, setAnnounces, openShifts, setOpenShifts, wishAsks, setWishAsks,
+    staffing, setStaffing, announces, setAnnounces, openShifts, setOpenShifts, wishAsks, setWishAsks, dayMemos, setDayMemos,
     year, month, monthKey, prevM, nextM, logout,
     testMode, setTestMode,
     openNotifGuide: () => setNotifGuide(true),
@@ -1938,6 +1939,17 @@ function StaffCalendar({ user, ctx }) {
     });
   }
 
+  // その日の希望に添える一言（例：他にいなければ入れます）
+  function updateNote(dateStr, text) {
+    setDraft(prev => {
+      if (!prev[dateStr]) return prev;
+      const cell = { ...prev[dateStr] }; if (text) cell.note = text.slice(0, 40); else delete cell.note;
+      const next = { ...prev, [dateStr]: cell };
+      setShifts(sp => ({...sp,[monthKey]:{...sp[monthKey],[String(user.id)]:next}}));
+      return next;
+    });
+  }
+
   function removeDate(dateStr) {
     setDraft(prev => {
       const n={...prev}; delete n[dateStr];
@@ -2107,7 +2119,7 @@ function StaffCalendar({ user, ctx }) {
 
       {/* Time picker panel */}
       {sel && selEntry && (!submitted || (!pastDeadline || hasExtension)) && canSubmit && (
-        <TimePickerPanel sel={sel} entry={selEntry} times={times} onUpdate={updateTime}/>
+        <TimePickerPanel sel={sel} entry={selEntry} times={times} onUpdate={updateTime} note={(draft[sel.dateStr]||{}).note||""} onNote={updateNote}/>
       )}
 
       {/* Draft list */}
@@ -2134,7 +2146,7 @@ function StaffCalendar({ user, ctx }) {
 }
 
 /* ─── Time Picker Panel ─── */
-function TimePickerPanel({ sel, entry, times, onUpdate }) {
+function TimePickerPanel({ sel, entry, times, onUpdate, note, onNote }) {
   const isNight = sel.session === "night";
   return (
     <div style={{margin:"0 16px 14px",borderRadius:16,overflow:"hidden",
@@ -2182,12 +2194,27 @@ function TimePickerPanel({ sel, entry, times, onUpdate }) {
           </select>
         </div>
       </div>
+      {onNote && (
+        <div style={{background:"#fff",padding:"0 16px 14px",borderTop:`1px solid ${C.g100}`}}>
+          <div style={{fontSize:13,fontWeight:700,color:C.espresso,margin:"10px 0 6px",fontFamily:SANS}}>ひとこと（任意・管理者に表示）</div>
+          <div style={{display:"flex",gap:6,flexWrap:"wrap"}}>
+            {WISH_NOTE_PRESETS.map(t => (
+              <button key={t} onClick={()=>onNote(sel.dateStr, note===t ? "" : t)} aria-pressed={note===t}
+                style={{minHeight:36,padding:"0 10px",borderRadius:999,cursor:"pointer",fontFamily:SANS,fontSize:13,fontWeight:700,
+                  border:`1.5px solid ${note===t?C.caramel:C.g200}`,background:note===t?"#FFF6D9":"#fff",color:C.espresso}}>{t}</button>
+            ))}
+          </div>
+          <input aria-label="希望へのひとこと" value={note} maxLength={40} onChange={e=>onNote(sel.dateStr, e.target.value)} placeholder="自由に書く（40字まで）"
+            style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:8,fontSize:15,color:C.espresso}}/>
+        </div>
+      )}
     </div>
   );
 }
 
 /* ─── Draft Day Card ─── */
 function DraftDayCard({ dateStr, v, onRemove, onSelectSess, selectedSess }) {
+  const noteLine = v.note ? <div style={{fontSize:13,fontWeight:700,color:C.espresso,background:"#FFF6D9",borderLeft:`3px solid ${C.caramel}`,borderRadius:4,padding:"3px 8px",margin:"0 12px 8px"}}>ひとこと：{v.note}</div> : null;
   const dow = new Date(dateStr).getDay();
   const dcol = dow===0?C.red:dow===6?C.nightAcc:C.espresso;
   return (
@@ -2216,6 +2243,7 @@ function DraftDayCard({ dateStr, v, onRemove, onSelectSess, selectedSess }) {
             </div>
           );
         })}
+        {noteLine}
       </div>
       {onRemove && (
         <button onClick={onRemove} aria-label={`${fmtDs(dateStr)}の希望を削除`}
@@ -2294,6 +2322,7 @@ function AdminApp({ ctx }) {
           <div className="cafe-col">
             <div id="sec-shortage"><ShortageList ctx={ctx} onRecruit={x=>setRecruit(x)}/></div>
             <div id="sec-offers"><OpenShiftAdmin ctx={ctx}/><OfferStatus ctx={ctx}/></div>
+            <LaborCostCard ctx={ctx}/>
             <AnnounceAdmin ctx={ctx}/>
             <SwapLog ctx={ctx}/>
           </div>
@@ -2572,7 +2601,7 @@ function ShiftBuilder({ ctx }) {
       if (!e) return [];
       if (!e._submitted && !e.start) return [];
       const submitted = !!shifts[monthKey]?.[String(s.id)]?.[dateStr]?._submitted;
-      return [{staffId:s.id, name:s.name, start:e.start||"OP", end:e.end||"CL", submitted}];
+      return [{staffId:s.id, name:s.name, start:e.start||"OP", end:e.end||"CL", submitted, note: shifts[monthKey]?.[String(s.id)]?.[dateStr]?.note || ""}];
     });
   }
   const getPending   = (ds,sess) => (pending[ds]||{})[sess]||[];
@@ -2819,7 +2848,7 @@ function ShiftBuilder({ ctx }) {
               <Icon name="alert" size={14}/>表の使い方</summary>
             <div style={{marginTop:4}}>
               希望をタップで採用、もう一度タップで時間を調整。日ごとに「確定する」か、チェックした日をまとめて確定できます。
-              緑の枠は確定済み（タップで時間変更・外す・延長のお願い）。青い枠は希望なしで追加したシフトです。赤い人数は必要人数に足りない日です。「人数」を押すと、その日だけ必要人数を変えられます。いちばん下の行は、スタッフごとの今月の日数と時間です。
+              緑の枠は確定済み（タップで時間変更・外す・延長のお願い）。青い枠は希望なしで追加したシフトです。赤い人数は必要人数に足りない日です。「人数」を押すと、その日だけ必要人数を変えられます。いちばん下の行は、スタッフごとのこの月の日数・時間・人件費の概算（交通費込み）です。
             </div>
           </details>
           <ShiftGrid staff={staff} rows={gridRows} nightDays={nightDays}
@@ -2827,7 +2856,7 @@ function ShiftBuilder({ ctx }) {
             checked={checked} setChecked={setChecked}
             onCell={onCell}
             needFn={(ds,sess)=>needOf(ctx.staffing,ds,sess)}
-            onNeed={setNeedDs} totals={gridTotals} adminOff={adminOffDays} onAdminDay={setAdminDayDs} askFn={ds=>askOf(ctx, ds)}
+            onNeed={setNeedDs} totals={gridTotals} adminOff={adminOffDays} onAdminDay={setAdminDayDs} askFn={ds=>askOf(ctx, ds)} staffing={ctx.staffing} costFn={(id,t)=>costOf(ctx, id, t)}
             onReedit={reedit}
             onConfirmDay={(ds)=>{ const n=confirmDates([ds]); if(n){ setBulkMsg(`${fmtDs(ds)}を確定しました`); setTimeout(()=>setBulkMsg(null),5000);} }}
             onExtend={(ds,sess,entry)=>setConfEdit({ds,sess,entry})}/>
@@ -2996,7 +3025,7 @@ function rangeOptions(wish, sess) {
 }
 
 function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed, checked, setChecked,
-                     onCell, onReedit, onExtend, onConfirmDay, needFn, onNeed, totals, adminOff, onAdminDay, askFn }) {
+                     onCell, onReedit, onExtend, onConfirmDay, needFn, onNeed, totals, adminOff, onAdminDay, askFn, staffing, costFn }) {
   const short = n => { const f = (n || "").split(" ")[0]; return f.length > 4 ? f.slice(0, 4) : f; };
   const lab = e => `${e.start}-${e.end}`;                  // 例: OP-13:00 / 10:00-CL
   const Lab = ({ e }) => (`${e.start}-${e.end}`.length > 9
@@ -3068,6 +3097,10 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                               style={{marginTop:2,fontSize:12,fontWeight:700,border:"none",borderRadius:999,padding:"4px 10px",
                                 background:C.green,color:"#fff",cursor:"pointer",fontFamily:SANS,whiteSpace:"nowrap"}}>確定する</button>
                           : <div style={{fontSize:12,color:C.g400,fontFamily:SANS}}>{hasWish?"未選択":"希望なし"}</div>}
+                      {staffing && (() => { const ents = isConf ? [...conf.day.map(e=>({sess:"day",e})), ...(hasNight?conf.night:[]).map(e=>({sess:"night",e}))]
+                          : [...pend.day.map(e=>({sess:"day",e})), ...(hasNight?pend.night:[]).map(e=>({sess:"night",e}))];
+                        if (!ents.length) return null;
+                        return <div style={{width:96}}><CoverStrip staffing={staffing} ds={dateStr} entries={ents} height={7} label={`${fmtDs(dateStr)}の時間帯ごとの人数。赤は足りない時間`}/></div>; })()}
                       {onAdminDay && (() => { const k = adminDayKind(adminOff && adminOff[dateStr]); return (
                         <button onClick={()=>onAdminDay(dateStr)} aria-label={`${fmtDs(dateStr)}の自分の予定：${k==="off"?"休み":k==="bo"?"バックオフィス":"なし"}`}
                           style={{display:"block",marginTop:3,minHeight:24,padding:"0 7px",borderRadius:6,cursor:"pointer",fontFamily:SANS,fontSize:11,fontWeight:800,whiteSpace:"nowrap",
@@ -3098,7 +3131,7 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                       const adjusted = sel && (sel.start !== w.start || sel.end !== w.end);
                       return (
                         <button key={sess} onClick={()=>onCell(dateStr,sess,st,w,sel)}
-                          aria-label={`${st.name} 希望${lab(w)}${sel?`、${lab(sel)}で採用中（タップで時間調整）`:"（タップで採用）"}`}
+                          aria-label={`${st.name} 希望${lab(w)}${w.note?`（${w.note}）`:""}${sel?`、${lab(sel)}で採用中（タップで時間調整）`:"（タップで採用）"}`}
                           style={{...base,cursor:"pointer",fontWeight:sel?700:600,
                             border:sel?`1.5px solid ${night?C.night:C.espresso}`:`1.5px ${w.submitted?"solid":"dashed"} ${C.g300}`,
                             background:sel?(night?C.night:C.espresso):"#fff",color:sel?"#fff":w.submitted?C.espresso:C.g400}}>
@@ -3106,18 +3139,22 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
                           <Lab e={sel || w}/>
                           {adjusted && <span style={{fontSize:12,opacity:0.75,fontWeight:500}}>希望 {lab(w)}</span>}
                           {!sel && !w.submitted && <span style={{fontSize:12,fontWeight:500}}>未提出</span>}
+                          {w.note && <span title={w.note} style={{fontSize:10,fontWeight:800,color:sel?"#fff":C.espresso,background:sel?"rgba(255,255,255,0.2)":"#FFF6D9",borderLeft:`3px solid ${C.caramel}`,borderRadius:3,padding:"0 4px",maxWidth:72,overflow:"hidden",textOverflow:"ellipsis"}}>{w.note}</span>}
                         </button>
                       );
                     })}
                   </td>
                 ))}
                 {(() => { const need = needFn ? needFn(dateStr,"day") + (hasNight ? needFn(dateStr,"night") : 0) : 0;
-                  const n = isConf ? nConf : nSel; const short = need > 0 && n < need;
+                  const n = isConf ? nConf : nSel;
+                  const ents = isConf ? [...conf.day.map(e=>({sess:"day",e})), ...(hasNight?conf.night:[]).map(e=>({sess:"night",e}))] : [...pend.day.map(e=>({sess:"day",e})), ...(hasNight?pend.night:[]).map(e=>({sess:"night",e}))];
+                  const gapN = staffing && n > 0 ? hourGaps(staffing, dateStr, ents).length : 0;
+                  const short = (need > 0 && n < need) || gapN > 0;
                   return (
                 <td style={{...td,fontFamily:SANS,color:short?C.red:isConf?C.green:C.espresso,fontWeight:700,background:short?C.redBg:td.background,padding:onNeed?2:td.padding}}>
                   {(() => { const body = <>
                     <div style={{fontSize:15,fontVariantNumeric:"tabular-nums"}}>{n || "–"}</div>
-                    <div style={{fontSize:11,fontWeight:700,whiteSpace:"nowrap"}}>{need===0?"休み":short?`必要${need}`:`/${need}`}</div></>;
+                    <div style={{fontSize:11,fontWeight:700,whiteSpace:"nowrap"}}>{need===0?"休み":n<need?`必要${need}`:gapN?"時間不足":`/${need}`}</div></>;
                     return onNeed
                       ? <button onClick={()=>onNeed(dateStr)} aria-label={`${fmtDs(dateStr)}の必要人数（${need}人）を変える`}
                           style={{width:"100%",minHeight:44,border:`1px dashed ${short?C.red:C.g300}`,borderRadius:9,background:"transparent",cursor:"pointer",color:"inherit",fontFamily:SANS,padding:"2px 0"}}>{body}</button>
@@ -3130,11 +3167,13 @@ function ShiftGrid({ staff, rows, nightDays, getWishes, getPending, getConfirmed
         {totals && (
           <tfoot>
             <tr>
-              <td style={{position:"sticky",bottom:0,left:0,zIndex:4,background:C.paper,borderTop:`1.5px solid ${C.latte}`,padding:"8px 4px 8px 12px",fontSize:13,fontWeight:800,color:C.espresso,fontFamily:SANS,whiteSpace:"nowrap"}}>今月の合計</td>
+              <td style={{position:"sticky",bottom:0,left:0,zIndex:4,background:C.paper,borderTop:`1.5px solid ${C.latte}`,padding:"8px 4px 8px 12px",fontSize:13,fontWeight:800,color:C.espresso,fontFamily:SANS,whiteSpace:"nowrap"}}>
+                この月の合計{costFn && <div style={{fontSize:13,fontWeight:800,fontVariantNumeric:"tabular-nums"}}>人件費 約{yen(staff.reduce((a,st)=>a+costFn(st.id, totals[String(st.id)]),0))}</div>}</td>
               {staff.map(st => { const x = totals[String(st.id)] || { days:0, hours:0 }; return (
                 <td key={st.id} style={{position:"sticky",bottom:0,zIndex:3,background:C.paper,borderTop:`1.5px solid ${C.latte}`,padding:"6px 2px",textAlign:"center",fontFamily:SANS,color:C.espresso,fontVariantNumeric:"tabular-nums"}}>
                   <div style={{fontSize:14,fontWeight:800}}>{x.days}日</div>
                   <div style={{fontSize:12,fontWeight:700}}>{fmtH(x.hours)}時間</div>
+                  {costFn && <div style={{fontSize:12,fontWeight:700}}>{yen(costFn(st.id, x))}</div>}
                 </td>); })}
               <td style={{position:"sticky",bottom:0,zIndex:3,background:C.paper,borderTop:`1.5px solid ${C.latte}`}}/>
             </tr>
@@ -3172,6 +3211,7 @@ function AdoptSheet({ edit, onClose, onSave, onRemove }) {
       </div>
       <div style={{background:C.paper,borderRadius:12,padding:"10px 14px",fontSize:13,fontFamily:SANS,color:C.g600,marginBottom:14}}>
         提出された希望：<b style={{color:C.espresso}}>{edit.wish.start} 〜 {edit.wish.end}</b>
+        {edit.wish.note && <div style={{fontSize:14,fontWeight:700,color:C.espresso,marginTop:4,background:"#FFF6D9",borderLeft:`3px solid ${C.caramel}`,borderRadius:4,padding:"3px 8px"}}>ひとこと：{edit.wish.note}</div>}
         <div style={{fontSize:12,color:C.g500,marginTop:2}}>この範囲の中で、実際に入ってもらう時間を選べます。</div>
       </div>
       <div style={{display:"flex",gap:10,alignItems:"flex-end"}}>
@@ -5833,6 +5873,7 @@ function StaffHome({ user, ctx, go }) {
                 </div>
               );
             })()}
+            <MemoLines lines={memoLinesFor(ctx, next.ds, me, false)} dark/>
             {rest.length > 0 && <div style={{marginTop:12,paddingTop:10,borderTop:"1px solid rgba(255,255,255,0.15)",display:"flex",flexDirection:"column",gap:4}}>
               {rest.map(x => <div key={x.ds+x.sess} style={{display:"flex",fontSize:14,opacity:0.85,fontVariantNumeric:"tabular-nums"}}>
                 <span style={{width:96}}>{dsLabel(x.ds)}</span><span>{x.sess==="night"?"夜 ":""}{x.e.start}〜{x.e.end}</span></div>)}
@@ -5876,6 +5917,7 @@ function StaffHome({ user, ctx, go }) {
         </div>
       )}
       <PeriodView ctx={ctx} staffView userId={user.id} storeKey="staffHome" title="シフトの見通し"/>
+      <MyPayCard ctx={ctx} user={user}/>
       </div></div>
     </div>
   );
@@ -6461,6 +6503,211 @@ function WishAskBanner({ ctx, mk }) {
   );
 }
 
+/* ═══════════════════════════════════════════════
+   時間帯ごとの必要人数
+   staffing.slots = [{ id, days:"all"|"weekday"|"holiday", from:"11:00", to:"14:00", need:2 }]
+═══════════════════════════════════════════════ */
+function slotsFor(staffing, ds) {
+  const s = staffing || {};
+  if (needOf(s, ds, "day") === 0 && needOf(s, ds, "night") === 0) return [];   // お休みの日
+  const kind = isOffDay(ds) ? "holiday" : "weekday";
+  return asArr(s.slots).filter(x => x && (x.days === "all" || x.days === kind) && hm(x.to) > hm(x.from) && Number(x.need) > 0);
+}
+function needByHalfHour(staffing, ds) {
+  const need = {};
+  slotsFor(staffing, ds).forEach(sl => { for (let h = hm(sl.from); h < hm(sl.to) - 1e-6; h += 0.5) need[h] = Math.max(need[h] || 0, Number(sl.need)); });
+  return need;
+}
+const coverAt = (entries, h) => entries.filter(({ sess, e }) => toHour(e.start, sess) <= h && h < toHour(e.end, sess, true)).length;
+// 足りない時間帯 [{from,to,need,have}]（entries = [{sess, e}]）
+function hourGaps(staffing, ds, entries) {
+  const need = needByHalfHour(staffing, ds);
+  const gaps = [];
+  Object.keys(need).map(Number).sort((a, b) => a - b).forEach(h => {
+    const have = coverAt(entries, h + 0.25);
+    if (have >= need[h]) return;
+    const last = gaps[gaps.length - 1];
+    if (last && Math.abs(last.to - h) < 1e-6 && last.need === need[h] && last.have === have) last.to = h + 0.5;
+    else gaps.push({ from: h, to: h + 0.5, need: need[h], have });
+  });
+  return gaps;
+}
+const hhmm = h => `${Math.floor(h)}:${String(Math.round((h % 1) * 60)).padStart(2, "0")}`;
+const gapText = g => `${hhmm(g.from)}〜${hhmm(g.to)} あと${g.need - g.have}人`;
+// 時間帯の充足を色の帯で：赤＝足りない、緑＝足りている（必要人数を決めた時間だけ）
+function CoverStrip({ staffing, ds, entries, lo, hi, height = 8, label }) {
+  const need = needByHalfHour(staffing, ds);
+  const keys = Object.keys(need).map(Number);
+  if (!keys.length) return null;
+  const L = lo !== undefined ? lo : Math.min(SESS_RANGE.day[0], SESS_RANGE.night[0]);
+  const H = hi !== undefined ? hi : Math.max(SESS_RANGE.day[1], SESS_RANGE.night[1]);
+  return (
+    <div role="img" aria-label={label || "時間帯ごとの人数"} style={{position:"relative",height,borderRadius:3,background:C.g100,marginTop:4,overflow:"hidden"}}>
+      {keys.map(h => { const ok = coverAt(entries, h + 0.25) >= need[h]; return (
+        <span key={h} style={{position:"absolute",top:0,bottom:0,left:`${((h - L) / (H - L)) * 100}%`,width:`${(0.5 / (H - L)) * 100}%`,background:ok ? C.green : C.red,
+          borderRight:"1px solid #fff"}}/>); })}
+    </div>
+  );
+}
+
+/* ─── 時給と人件費 ─── */
+const WAGE_DEFAULT = 1200;
+const baseWage = staffing => Number((staffing || {}).defaultWage) || WAGE_DEFAULT;
+const wageOf = (ctx, id) => { const s = ctx.staff.find(x => String(x.id) === String(id)); return Number(s && s.wage) || baseWage(ctx.staffing); };
+const yen = n => "¥" + Math.round(n).toLocaleString("ja-JP");
+
+/* ═══════════════════════════════════════════════
+   日ごとのメモ（管理者 → 全員／個人）
+   dayMemos = { "2027-01-10": { all:"…", to:{ "スタッフID":"…" } } }
+═══════════════════════════════════════════════ */
+const memoOf = (ctx, ds) => (ctx.dayMemos || {})[ds] || null;
+function memoLinesFor(ctx, ds, viewerId, isAdmin) {
+  const m = memoOf(ctx, ds); if (!m) return [];
+  const out = [];
+  if (m.all) out.push({ who: "全員へ", text: m.all });
+  Object.entries(m.to || {}).forEach(([id, t]) => {
+    if (!t) return;
+    if (isAdmin) out.push({ who: `${firstName((ctx.staff.find(s => String(s.id) === id) || {}).name || "")}さんへ`, text: t });
+    else if (String(id) === String(viewerId)) out.push({ who: "あなたへ", text: t });
+  });
+  return out;
+}
+function DayMemoSheet({ ctx, ds, onClose }) {
+  const cur = memoOf(ctx, ds) || {};
+  const [all, setAll] = useState(cur.all || "");
+  const [to, setTo] = useState({ ...(cur.to || {}) });
+  const [pick, setPick] = useState("");
+  const [notify, setNotify] = useState(true);
+  const onDay = new Set(confEntriesOf(ctx, ds).map(x => String(x.e.staffId)));
+  const staffSorted = [...ctx.staff].sort((a, b) => (onDay.has(String(b.id)) ? 1 : 0) - (onDay.has(String(a.id)) ? 1 : 0));
+  function save() {
+    const clean = {}; Object.entries(to).forEach(([id, t]) => { if (String(t || "").trim()) clean[id] = String(t).trim(); });
+    const v = { all: all.trim(), to: clean };
+    ctx.setDayMemos(prev => { const c = { ...(prev || {}) }; if (!v.all && !Object.keys(clean).length) delete c[ds]; else c[ds] = v; return c; });
+    if (notify) {
+      if (v.all && v.all !== (cur.all || "")) ctx.staff.forEach(s => ctx.pushNotif(String(s.id), "announce", `${dsLabel(ds)}のメモ：${v.all}`));
+      Object.entries(clean).forEach(([id, t]) => { if (t !== ((cur.to || {})[id] || "")) ctx.pushNotif(String(id), "announce", `${dsLabel(ds)}のメモ（あなたへ）：${t}`); });
+    }
+    onClose();
+  }
+  return (
+    <Sheet open onClose={onClose} title={`${dsLabel(ds)} のメモ`} footer={<Btn full onClick={save}>保存する</Btn>}>
+      <label style={{display:"block",fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS}}>全員へ
+        <textarea aria-label="全員へのメモ" rows={2} value={all} onChange={e => setAll(e.target.value)} placeholder="例：15時から打ち合わせ"
+          style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4,minHeight:60,resize:"vertical",fontSize:15,lineHeight:1.5,color:C.espresso}}/></label>
+      <div style={{fontSize:13,fontWeight:700,color:C.espresso,marginTop:12}}>個人へ（その人にだけ表示）</div>
+      {Object.keys(to).map(id => { const s = ctx.staff.find(x => String(x.id) === id); if (!s) return null; return (
+        <div key={id} style={{marginTop:6}}>
+          <div style={{display:"flex",alignItems:"center",justifyContent:"space-between"}}>
+            <span style={{fontSize:14,fontWeight:700,color:C.espresso}}>{s.name}</span>
+            <button onClick={() => setTo(p => { const c = { ...p }; delete c[id]; return c; })} aria-label={`${s.name}へのメモを消す`} style={{minHeight:32,border:"none",background:"none",color:C.red,fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>消す</button>
+          </div>
+          <textarea aria-label={`${s.name}へのメモ`} rows={2} value={to[id]} onChange={e => setTo(p => ({ ...p, [id]: e.target.value }))}
+            style={{...inputSt,width:"100%",boxSizing:"border-box",minHeight:52,resize:"vertical",fontSize:15,lineHeight:1.5,color:C.espresso}}/>
+        </div>); })}
+      <select aria-label="メモを送る人を追加" value={pick} onChange={e => { const v = e.target.value; if (v) { setTo(p => ({ ...p, [v]: p[v] || "" })); setPick(""); } }} style={{...selectSt,marginTop:8}}>
+        <option value="">個人へのメモを追加…</option>
+        {staffSorted.filter(s => to[String(s.id)] === undefined).map(s => <option key={s.id} value={String(s.id)}>{s.name}{onDay.has(String(s.id)) ? "（この日出勤）" : ""}</option>)}
+      </select>
+      <label style={{display:"flex",alignItems:"center",gap:10,marginTop:12,fontSize:15,fontWeight:700,color:C.espresso,cursor:"pointer",minHeight:44}}>
+        <input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} style={{width:22,height:22}}/>相手に通知する</label>
+    </Sheet>
+  );
+}
+function MemoLines({ lines, dark }) {
+  if (!lines.length) return null;
+  return (
+    <div style={{display:"flex",flexDirection:"column",gap:3,marginTop:4}}>
+      {lines.map((l, i) => (
+        <div key={i} style={{position:"relative",fontSize:13,lineHeight:1.45,color:dark ? "#fff" : C.espresso,background:dark ? "rgba(255,255,255,0.14)" : "#FFF6D9",
+          borderRadius:6,padding:"3px 8px",borderLeft:`3px solid ${C.caramel}`}}>
+          <b style={{marginRight:6}}>{l.who}</b>{l.text}</div>
+      ))}
+    </div>
+  );
+}
+const WISH_NOTE_PRESETS = ["他にいなければ入れます", "短い時間ならOK", "途中から入れます"];
+
+/* ─── 給料・人件費（毎月◯日締め。初期値は20日締め＝21日〜翌月20日） ─── */
+const payClose = staffing => Math.min(28, Math.max(1, Number((staffing || {}).payClose) || 20));
+const transportOf = (ctx, id) => { const s = ctx.staff.find(x => String(x.id) === String(id)); return Math.max(0, Number(s && s.transport) || 0); };
+function payPeriod(ds, close) {
+  const y = +ds.slice(0, 4), m = +ds.slice(5, 7) - 1, d = +ds.slice(8);
+  const endM = d <= close ? new Date(y, m, 1) : new Date(y, m + 1, 1);
+  const startM = new Date(endM.getFullYear(), endM.getMonth() - 1, 1);
+  const end = mkDs(endM.getFullYear(), endM.getMonth(), Math.min(close, daysIn(endM.getFullYear(), endM.getMonth())));
+  const start = addDays(mkDs(startM.getFullYear(), startM.getMonth(), Math.min(close, daysIn(startM.getFullYear(), startM.getMonth()))), 1);
+  return { start, end, label: `${md(start)}〜${md(end)}（${+end.slice(5, 7)}月${close}日締め）` };
+}
+const rangeDates = (a, b) => { const out = []; for (let d = a; d <= b && out.length < 62; d = addDays(d, 1)) out.push(d); return out; };
+const costOf = (ctx, id, t) => (t ? t.hours * wageOf(ctx, id) + t.days * transportOf(ctx, id) : 0);
+function payFor(ctx, id, dates) {
+  const t = totalsFor(dates, ds => confEntriesOf(ctx, ds))[String(id)] || { days: 0, hours: 0 };
+  const wage = wageOf(ctx, id), tr = transportOf(ctx, id);
+  return { ...t, wage, tr, pay: t.hours * wage, trTotal: t.days * tr, total: t.hours * wage + t.days * tr };
+}
+
+// スタッフ：自分の給料の目安（締めの期間ごと）
+function MyPayCard({ ctx, user }) {
+  const close = payClose(ctx.staffing);
+  const [base, setBase] = useState(todayStr());
+  const per = payPeriod(base, close);
+  const p = payFor(ctx, user.id, rangeDates(per.start, per.end));
+  const nav = dir => setBase(dir < 0 ? addDays(per.start, -1) : addDays(per.end, 1));
+  return (
+    <div style={{padding:"0 16px"}}>
+      <SectionLabel>給料の目安</SectionLabel>
+      <div style={{...cardSt,padding:"12px 14px"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <button aria-label="前の締め" onClick={() => nav(-1)} style={{width:36,height:36,borderRadius:10,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:C.espresso}}><Icon name="left" size={16}/></button>
+          <div style={{flex:1,textAlign:"center",fontSize:13,fontWeight:800,color:C.espresso,fontVariantNumeric:"tabular-nums"}}>{per.label}</div>
+          <button aria-label="次の締め" onClick={() => nav(1)} style={{width:36,height:36,borderRadius:10,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:C.espresso}}><Icon name="right" size={16}/></button>
+        </div>
+        <div style={{fontSize:28,fontWeight:800,color:C.espresso,textAlign:"center",marginTop:6,fontVariantNumeric:"tabular-nums"}}>約 {yen(p.total)}</div>
+        <div style={{fontSize:13,fontWeight:700,color:C.espresso,textAlign:"center",marginTop:2,lineHeight:1.6,fontVariantNumeric:"tabular-nums"}}>
+          {p.days}日・{fmtH(p.hours)}時間 × 時給{yen(p.wage)}{p.tr > 0 ? ` ＋ 交通費 ${yen(p.tr)}×${p.days}日` : ""}</div>
+        <div style={{fontSize:12,color:C.espresso,textAlign:"center",marginTop:4}}>確定シフトからの計算です。休憩・税金などは引いていません。</div>
+      </div>
+    </div>
+  );
+}
+
+// 管理者：締めの期間ごとの人件費の概算
+function LaborCostCard({ ctx }) {
+  const close = payClose(ctx.staffing);
+  const [base, setBase] = useState(todayStr());
+  const [open, setOpen] = useState(false);
+  const per = payPeriod(base, close);
+  const dates = rangeDates(per.start, per.end);
+  const rows = ctx.staff.map(s => ({ s, p: payFor(ctx, s.id, dates) })).filter(r => r.p.days > 0);
+  const total = rows.reduce((a, r) => a + r.p.total, 0), trTotal = rows.reduce((a, r) => a + r.p.trTotal, 0), hours = rows.reduce((a, r) => a + r.p.hours, 0);
+  const nav = dir => setBase(dir < 0 ? addDays(per.start, -1) : addDays(per.end, 1));
+  return (
+    <div style={{padding:"0 16px"}}>
+      <SectionLabel>人件費の概算</SectionLabel>
+      <div style={{...cardSt,padding:"12px 14px"}}>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <button aria-label="前の締め" onClick={() => nav(-1)} style={{width:36,height:36,borderRadius:10,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:C.espresso}}><Icon name="left" size={16}/></button>
+          <div style={{flex:1,textAlign:"center",fontSize:13,fontWeight:800,color:C.espresso,fontVariantNumeric:"tabular-nums"}}>{per.label}</div>
+          <button aria-label="次の締め" onClick={() => nav(1)} style={{width:36,height:36,borderRadius:10,border:`1px solid ${C.g200}`,background:"#fff",cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",color:C.espresso}}><Icon name="right" size={16}/></button>
+        </div>
+        <div style={{fontSize:28,fontWeight:800,color:C.espresso,textAlign:"center",marginTop:6,fontVariantNumeric:"tabular-nums"}}>約 {yen(total)}</div>
+        <div style={{fontSize:13,fontWeight:700,color:C.espresso,textAlign:"center",fontVariantNumeric:"tabular-nums"}}>{fmtH(hours)}時間{trTotal > 0 ? `・うち交通費 ${yen(trTotal)}` : ""}</div>
+        <button onClick={() => setOpen(o => !o)} aria-expanded={open} style={{display:"block",margin:"8px auto 0",minHeight:36,border:"none",background:"none",color:C.mocha,fontSize:14,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>{open ? "内訳を閉じる" : "スタッフ別の内訳"}</button>
+        {open && rows.map(({ s, p }) => (
+          <div key={s.id} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0",borderTop:`1px solid ${C.g100}`,fontVariantNumeric:"tabular-nums"}}>
+            <span style={{flex:1,fontSize:14,fontWeight:700,color:C.espresso}}>{s.name}</span>
+            <span style={{fontSize:13,color:C.espresso}}>{p.days}日・{fmtH(p.hours)}h{p.tr > 0 ? `・交通費${yen(p.trTotal)}` : ""}</span>
+            <span style={{fontSize:14,fontWeight:800,color:C.espresso,minWidth:80,textAlign:"right"}}>{yen(p.total)}</span>
+          </div>
+        ))}
+        {open && !rows.length && <div style={{fontSize:13,color:C.espresso,textAlign:"center",padding:"6px 0"}}>この期間の確定シフトはまだありません</div>}
+        <div style={{fontSize:12,color:C.espresso,textAlign:"center",marginTop:4}}>確定シフト × 時給 ＋ 出勤日数 × 交通費。休憩は引いていません。</div>
+      </div>
+    </div>
+  );
+}
+
 /* ─── 提出の締め切り：月ごとに決めた日、なければ「毎月のルール（前月の◯日）」 ─── */
 function deadlineOf(deadlines, mk) {
   const d = deadlines || {};
@@ -6600,7 +6847,8 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
     const nightUndecided = future && nightOpen && !night.length && needN > 0;
     const wishes = ctx.staff.filter(s => { const w = ((ctx.shifts[ds.slice(0, 7)] || {})[String(s.id)] || {})[ds]; return w && (w.day || w.night); }).length;
     return { day, night, nightOpen, needD, needN, closed, future, dayUndecided, nightUndecided, wishes,
-      mine: [...day, ...night].some(e => String(e.staffId) === me) };
+      mine: [...day, ...night].some(e => String(e.staffId) === me),
+      gaps: future && (day.length + night.length) > 0 ? hourGaps(ctx.staffing, ds, confEntriesOf(ctx, ds)) : [] };
   };
   const label = range === "week" ? `${md(dates[0])}（日）〜 ${md(dates[6])}（土）`
     : range === "half" ? `${+anchor.slice(5, 7)}月 ${+anchor.slice(8) <= 15 ? "前半（1〜15日）" : "後半（16日〜）"}`
@@ -6610,7 +6858,8 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
   const tot = totalsFor(dates, ds => confEntriesOf(ctx, ds));
   const myTot = tot[me] || { days: 0, hours: 0 };
   const undecidedN = dates.filter(ds => { const x = info(ds); return x.dayUndecided || x.nightUndecided; }).length;
-  const shortN = dates.filter(ds => { const x = info(ds); return x.future && (x.day.length + x.night.length) > 0 && (x.day.length < x.needD || x.night.length < x.needN); }).length;
+  const shortN = dates.filter(ds => { const x = info(ds); return x.future && (x.day.length + x.night.length) > 0 && (x.day.length < x.needD || x.night.length < x.needN || x.gaps.length > 0); }).length;
+  const [memoDs, setMemoDs] = useState(null);
 
   const navBtn = (dir, lab) => (
     <button aria-label={lab} onClick={() => setAnchor(moveAnchor(range, anchor, dir))}
@@ -6657,7 +6906,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
         </div>
         <div style={{display:"flex",gap:6,flexWrap:"wrap",alignItems:"center",marginTop:8,fontSize:13,color:C.espresso,fontWeight:600}}>
           {staffView
-            ? <span>この期間のあなた：<b>{myTot.days}日・{fmtH(myTot.hours)}時間</b></span>
+            ? <span>この期間のあなた：<b>{myTot.days}日・{fmtH(myTot.hours)}時間・約{yen(costOf(ctx, me, myTot))}</b></span>
             : <>{undecidedN > 0 && <span style={{color:C.amber,fontWeight:700}}>未確定 {undecidedN}日</span>}
                 {shortN > 0 && <span style={{color:C.red,fontWeight:700}}>人手不足 {shortN}日</span>}
                 {!undecidedN && !shortN && <span style={{color:C.green,fontWeight:700}}>この期間はすべて確定済み</span>}</>}
@@ -6683,6 +6932,9 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
                     {hol && <div style={{fontSize:11,fontWeight:700,lineHeight:1.2}}>{hol}</div>}
                     {adminDayKind(aoff[ds]) === "off" && <div style={{display:"inline-block",marginTop:2,fontSize:11,fontWeight:800,color:"#fff",background:C.espresso,borderRadius:999,padding:"0 6px"}}>自分休み</div>}
                     {adminDayKind(aoff[ds]) === "bo" && <div style={{display:"inline-block",marginTop:2,fontSize:11,fontWeight:800,color:"#fff",background:C.blue,borderRadius:999,padding:"0 6px"}} title="自分のバックオフィスの日">BO</div>}
+                    {!staffView && <button onClick={() => setMemoDs(ds)} aria-label={`${md(ds)}のメモを書く`}
+                      style={{display:"block",marginTop:4,minHeight:26,padding:"0 7px",borderRadius:6,border:`1px ${memoOf(ctx, ds) ? "solid" : "dashed"} ${C.caramel}`,background:memoOf(ctx, ds) ? "#FFF6D9" : "#fff",
+                        color:C.espresso,fontSize:11,fontWeight:800,cursor:"pointer",fontFamily:SANS}}>メモ</button>}
                   </div>
                   <div style={{position:"relative",minWidth:0,overflow:"hidden"}}>
                     {ticks.map(h => <span key={h} style={{position:"absolute",left:pct(h),top:0,bottom:0,width:1,background:C.g100}}/>)}
@@ -6692,8 +6944,11 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
                     {!x.dayUndecided && x.nightUndecided && <div style={{marginTop:4}}>{undecidedBox("夜の部 未確定", staffView ? "" : `必要 ${x.needN}人`)}</div>}
                     {x.closed && <div style={{position:"relative",display:"inline-block",background:C.paper,borderRadius:8,fontSize:13,fontWeight:700,color:C.espresso,padding:"4px 10px"}}>お休み</div>}
                     {!x.closed && !x.future && !x.day.length && !x.night.length && <div style={{position:"relative",display:"inline-block",background:"#fff",fontSize:13,color:C.espresso,padding:"4px 6px"}}>シフトなし</div>}
+                    {x.future && (x.day.length + x.night.length) > 0 && <div style={{position:"relative"}}><CoverStrip staffing={ctx.staffing} ds={ds} entries={confEntriesOf(ctx, ds)} lo={lo} hi={hi} label="時間帯ごとの人数。赤は足りない時間"/></div>}
                     {!staffView && x.future && (x.day.length + x.night.length) > 0 && (x.day.length < x.needD || x.night.length < x.needN) &&
                       <div style={{position:"relative",fontSize:12,fontWeight:700,color:C.red,marginTop:2}}>人手不足：{x.day.length < x.needD ? `昼 あと${x.needD - x.day.length}人` : ""}{x.night.length < x.needN ? ` 夜 あと${x.needN - x.night.length}人` : ""}</div>}
+                    {x.gaps.length > 0 && <div style={{position:"relative",fontSize:12,fontWeight:700,color:C.red,marginTop:2}}>{staffView ? "人が足りない時間：" : "足りない時間："}{x.gaps.map(g => staffView ? `${hhmm(g.from)}〜${hhmm(g.to)}` : gapText(g)).join("、")}</div>}
+                    <div style={{position:"relative"}}><MemoLines lines={memoLinesFor(ctx, ds, me, !staffView)}/></div>
                   </div>
                 </div>
               );
@@ -6706,7 +6961,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
               {Array.from({ length: dsDow(dates[0]) }).map((_, i) => <div key={"e" + i}/>)}
               {dates.map(ds => {
                 const x = info(ds); const today = ds === t; const all = [...x.day, ...x.night];
-                const short = !staffView && x.future && all.length > 0 && (x.day.length < x.needD || x.night.length < x.needN);
+                const short = !staffView && x.future && all.length > 0 && (x.day.length < x.needD || x.night.length < x.needN || x.gaps.length > 0);
                 const mineHere = staffView && x.mine;
                 return (
                   <button key={ds} onClick={() => { setRange("week"); setAnchor(ds); }} aria-label={`${md(ds)}の週を見る`}
@@ -6719,6 +6974,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
                     {all.slice(0, 3).map((e, i) => <span key={i} style={{fontSize:11,fontWeight:String(e.staffId) === me ? 800 : 600,color:C.espresso,whiteSpace:"nowrap",overflow:"hidden",textOverflow:"clip"}}>
                       {String(e.staffId) === me && staffView ? "あなた" : firstName(e.name).slice(0, 3)}</span>)}
                     {all.length > 3 && <span style={{fontSize:11,fontWeight:700,color:C.espresso}}>+{all.length - 3}</span>}
+                    {memoLinesFor(ctx, ds, me, !staffView).length > 0 && <span style={{fontSize:10,fontWeight:800,color:C.espresso,background:"#FFF6D9",borderLeft:`3px solid ${C.caramel}`,borderRadius:3,padding:"0 3px"}}>メモ</span>}
                     {short && <span style={{fontSize:11,fontWeight:800,color:C.red}}>不足</span>}
                   </button>
                 );
@@ -6728,6 +6984,7 @@ function PeriodView({ ctx, staffView, userId, onEdit, storeKey, title }) {
           </div>
         )}
       </div>
+      {memoDs && <DayMemoSheet ctx={ctx} ds={memoDs} onClose={() => setMemoDs(null)}/>}
     </div>
   );
 }
@@ -6822,8 +7079,23 @@ function shortageDays(ctx) {
       const have = countConf(confirmed, ds, sess);
       if (have < need) out.push({ ds, sess, need, have });
     });
+    const ents = confEntriesOf(ctx, ds);
+    if (ents.length) {
+      const gaps = hourGaps(staffing, ds, ents);
+      if (gaps.length) { const f = out.find(x => x.ds === ds && x.sess === "day"); if (f) f.gaps = gaps; else out.push({ ds, sess:"day", need:0, have:0, gaps }); }
+    }
   }
   return out;
+}
+
+// 数字の入力（打ち終わったときに保存）
+function NumInput({ value, onCommit, label, placeholder }) {
+  const [v, setV] = useState(String(value ?? ""));
+  useEffect(() => { setV(String(value ?? "")); }, [value]);
+  const commit = () => { const n = Math.max(0, Math.round(Number(String(v).replace(/[^0-9]/g, "")) || 0)); if (String(n || "") !== String(value || "")) onCommit(n); };
+  return <input aria-label={label} inputMode="numeric" value={v} placeholder={placeholder} onChange={e => setV(e.target.value.replace(/[^0-9]/g, "").slice(0, 6))}
+    onBlur={commit} onKeyDown={e => e.key === "Enter" && e.currentTarget.blur()}
+    style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4,minHeight:42,padding:"8px 10px",fontSize:15,textAlign:"right",fontVariantNumeric:"tabular-nums",color:C.espresso}}/>;
 }
 
 function StaffingSettings({ ctx }) {
@@ -6840,6 +7112,9 @@ function StaffingSettings({ ctx }) {
     return p;
   });
   const closed = asArr(s.closedDow).map(Number);
+  const setSlot = (i, v) => upd(p => { const a = asArr(p.slots).slice(); a[i] = { ...a[i], ...v }; p.slots = a; return p; });
+  const delSlot = i => upd(p => { const a = asArr(p.slots).slice(); a.splice(i, 1); p.slots = a; return p; });
+  const addSlot = () => upd(p => { p.slots = [...asArr(p.slots), { id: Date.now(), days: "all", from: "11:00", to: "14:00", need: 2 }]; return p; });
   const toggleClosed = i => upd(p => { const c = asArr(p.closedDow).map(Number); p.closedDow = c.includes(i) ? c.filter(x => x !== i) : [...c, i].sort(); return p; });
   const hours = { ...HOURS_DEFAULT, ...(s.hours || {}) };
   const setHour = (k, v) => upd(p => { p.hours = { ...HOURS_DEFAULT, ...(p.hours || {}), [k]: v }; return p; });
@@ -6872,7 +7147,7 @@ function StaffingSettings({ ctx }) {
   const head = { fontSize:12,fontWeight:700,color:C.espresso,textAlign:"center",lineHeight:1.3 };
   return (
     <>
-      <SectionLabel>必要な人数</SectionLabel>
+      <SectionLabel>人数・時給の設定</SectionLabel>
       <div style={{...cardSt,padding:"12px 14px 14px"}}>
         <div style={{fontSize:13,color:C.espresso,lineHeight:1.6}}>
           足りない日は、シフト作成の表とホームに赤く出ます。日ごとの人数は、シフト作成の表の「人数」を押しても変えられます。</div>
@@ -6921,6 +7196,40 @@ function StaffingSettings({ ctx }) {
           ))}
         </div>}
 
+        <div style={{fontSize:14,fontWeight:800,color:C.espresso,margin:"16px 0 4px"}}>時間帯ごとの必要人数</div>
+        <div style={{fontSize:12,color:C.espresso,lineHeight:1.5,marginBottom:6}}>例：昼のピーク 11:00〜14:00 は2人。足りない時間は、シフト作成の表と見通しに赤い帯で出ます。</div>
+        {asArr(s.slots).map((sl, i) => (
+          <div key={sl.id || i} style={{display:"grid",gridTemplateColumns:"1.1fr 1fr 1fr 0.8fr 44px",gap:4,alignItems:"center",marginBottom:6}}>
+            <select aria-label="曜日の区分" value={sl.days} onChange={e=>setSlot(i,{days:e.target.value})} style={small}>
+              <option value="all">毎日</option><option value="weekday">平日</option><option value="holiday">土日祝</option></select>
+            <select aria-label="始まり" value={sl.from} onChange={e=>setSlot(i,{from:e.target.value})} style={small}>{genTimes(6,23).map(x=><option key={x} value={x}>{x}</option>)}</select>
+            <select aria-label="終わり" value={sl.to} onChange={e=>setSlot(i,{to:e.target.value})} style={small}>{genTimes(6,24).map(x=><option key={x} value={x}>{x}</option>)}</select>
+            <select aria-label="人数" value={String(sl.need)} onChange={e=>setSlot(i,{need:Number(e.target.value)})} style={small}>{[1,2,3,4,5,6].map(n=><option key={n} value={String(n)}>{n}人</option>)}</select>
+            <button onClick={()=>delSlot(i)} aria-label="この時間帯を消す" style={{minHeight:40,border:`1px solid ${C.redLight}`,borderRadius:10,background:"#fff",color:C.red,fontSize:13,fontWeight:700,cursor:"pointer",fontFamily:SANS}}>消す</button>
+          </div>
+        ))}
+        <Btn variant="outline" full onClick={addSlot} style={{minHeight:42}}>時間帯を追加</Btn>
+
+        <div style={{fontSize:14,fontWeight:800,color:C.espresso,margin:"16px 0 6px"}}>時給・交通費・締め日</div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8}}>
+          <label style={{fontSize:13,fontWeight:700,color:C.espresso}}>基本の時給（円）
+            <NumInput label="基本の時給" value={baseWage(s)} onCommit={v=>upd(p=>{ p.defaultWage = v || WAGE_DEFAULT; return p; })}/></label>
+          <label style={{fontSize:13,fontWeight:700,color:C.espresso}}>締め日
+            <select aria-label="締め日" value={payClose(s)} onChange={e=>upd(p=>{ p.payClose = Number(e.target.value); return p; })} style={{...selectSt,marginTop:4}}>
+              {Array.from({length:28},(_,i)=>i+1).map(n=><option key={n} value={n}>毎月{n}日</option>)}</select></label>
+        </div>
+        <div style={{display:"grid",gridTemplateColumns:"1fr 96px 96px",gap:6,alignItems:"center",marginTop:10}}>
+          <span style={head}/><span style={head}>時給（円）</span><span style={head}>交通費/日</span>
+          {ctx.staff.map(st => (
+            <Fragment key={st.id}>
+              <span style={{fontSize:14,fontWeight:700,color:C.espresso}}>{st.name}</span>
+              <NumInput label={`${st.name}の時給`} value={st.wage || ""} placeholder={String(baseWage(s))} onCommit={v=>ctx.setStaff(prev=>prev.map(x=>String(x.id)===String(st.id)?{...x,wage:v||null}:x))}/>
+              <NumInput label={`${st.name}の交通費（1日）`} value={st.transport || ""} placeholder="なし" onCommit={v=>ctx.setStaff(prev=>prev.map(x=>String(x.id)===String(st.id)?{...x,transport:v||null}:x))}/>
+            </Fragment>
+          ))}
+        </div>
+        <div style={{fontSize:12,color:C.espresso,marginTop:6,lineHeight:1.5}}>時給が空欄の人は基本の時給、交通費が空欄の人は交通費なしで計算します。スタッフの画面には、本人の給料の目安だけが出ます。</div>
+
         <div style={{fontSize:14,fontWeight:800,color:C.espresso,margin:"16px 0 6px"}}>定休日</div>
         <div style={{display:"grid",gridTemplateColumns:"repeat(7,1fr)",gap:4}}>
           {W.map((w, i) => { const on = closed.includes(i); return (
@@ -6955,7 +7264,8 @@ function ShortageList({ ctx, onRecruit }) {
             <span style={{width:36,height:36,borderRadius:10,background:C.redBg,display:"flex",alignItems:"center",justifyContent:"center",flexShrink:0}}><Icon name="alert" size={18} color={C.red}/></span>
             <div style={{flex:1,minWidth:0}}>
               <div style={{fontSize:15,fontWeight:700,color:C.espresso}}>{dsLabel(x.ds)} {x.sess==="night"?"夜":"昼"}</div>
-              <div style={{fontSize:13,color:C.red,fontWeight:600}}>{x.have}人 / 必要{x.need}人（あと{x.need-x.have}人）</div>
+              {x.need > x.have && <div style={{fontSize:13,color:C.red,fontWeight:600}}>{x.have}人 / 必要{x.need}人（あと{x.need-x.have}人）</div>}
+              {x.gaps && <div style={{fontSize:13,color:C.red,fontWeight:600}}>{x.gaps.map(gapText).join("、")}</div>}
             </div>
             <Btn variant="outline" onClick={()=>onRecruit(x)} style={{minHeight:38,fontSize:13,padding:"0 12px"}}>募集・依頼</Btn>
           </div>
