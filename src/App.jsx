@@ -5798,7 +5798,7 @@ function StaffHome({ user, ctx, go }) {
   const myAsks = activeAsks(ctx).filter(a => { const mine = Object.keys((ctx.shifts[a.start.slice(0,7)]||{})[me]||{}).concat(Object.keys((ctx.shifts[a.end.slice(0,7)]||{})[me]||{}));
     return !mine.some(ds => ds >= a.start && ds <= a.end) && !upcoming.some(x => x.ds >= a.start && x.ds <= a.end); });
   const todos = [
-    ...myAsks.map(a => row("bell", C.mocha, "#FBF3E7", `管理者からのお願い：${askRange(a)}`, a.note, () => go("calendar"))),
+    ...myAsks.map(a => row("bell", C.mocha, "#FBF3E7", `管理者からのお願い：${askRange(a)}`, ASK_TEXT, () => go("calendar"))),
     incomingSwaps > 0 && row("swap", C.nightAcc, "#EEF0F8", `交代の依頼が${incomingSwaps}件届いています`, "引き受けるか返事をしましょう", () => go("request"), incomingSwaps),
     subCount > 0 && row("sos", C.red, C.redBg, `代理の募集が${subCount}件あります`, "入れる人を探しています", () => go("request"), subCount),
     openCount > 0 && row("users", C.green, C.greenBg, `募集中のシフトが${openCount}件あります`, "入れそうなら立候補できます", () => go("request"), openCount),
@@ -6379,7 +6379,7 @@ function AdminOffSettings({ ctx }) {
    希望のお願い：管理者が「この日に入れる人がいると助かります」をスタッフに伝える
    wishAsks = [{ id, start, end, note, createdAt }]  … スタッフにも見える（管理者の休みの内容は入れない）
 ═══════════════════════════════════════════════ */
-const ASK_DEFAULT = "この期間に入れる人がいると助かります。希望を出してもらえるとうれしいです";
+const ASK_TEXT = "この期間の希望を募集しています";
 const askRange = a => a.start === a.end ? dsLabel(a.start) : `${dsLabel(a.start)}〜${dsLabel(a.end)}`;
 const activeAsks = ctx => asArr(ctx.wishAsks).filter(a => a && a.end >= todayStr()).sort((a, b) => a.start.localeCompare(b.start));
 const askOf = (ctx, ds) => activeAsks(ctx).find(a => a.start <= ds && ds <= a.end) || null;
@@ -6387,28 +6387,25 @@ const askOf = (ctx, ds) => activeAsks(ctx).find(a => a.start <= ds && ds <= a.en
 function WishAskSheet({ ctx, onClose, defStart, defEnd }) {
   const [st, setSt] = useState(defStart || addDays(todayStr(), 7));
   const [en, setEn] = useState(defEnd || defStart || addDays(todayStr(), 7));
-  const [note, setNote] = useState(ASK_DEFAULT); const [notify, setNotify] = useState(true); const [err, setErr] = useState("");
+  const [notify, setNotify] = useState(true); const [err, setErr] = useState("");
   function save() {
     if (!/^\d{4}-\d{2}-\d{2}$/.test(st) || !/^\d{4}-\d{2}-\d{2}$/.test(en)) { setErr("日付を選んでください"); return; }
     if (en < st) { setErr("終わりの日は、始まりの日より後にしてください"); return; }
     if (en < todayStr()) { setErr("今日以降の日付を選んでください"); return; }
-    const a = { id: Date.now(), start: st, end: en, note: note.trim() || ASK_DEFAULT, createdAt: Date.now() };
+    const a = { id: Date.now(), start: st, end: en, createdAt: Date.now() };
     ctx.setWishAsks(prev => [...asArr(prev).filter(x => x && x.end >= addDays(todayStr(), -60)), a]);
-    if (notify) ctx.staff.forEach(s => ctx.pushNotif(String(s.id), "remind", `管理者からのお願い：${askRange(a)} に入れる人を探しています。${a.note}`));
+    if (notify) ctx.staff.forEach(s => ctx.pushNotif(String(s.id), "remind", `管理者からのお願い：${askRange(a)} の希望を募集しています`));
     onClose(true);
   }
   return (
     <Sheet open onClose={() => onClose(false)} title="希望をお願いする" footer={<Btn full onClick={save}>{notify ? "スタッフに伝える（通知する）" : "スタッフに伝える"}</Btn>}>
-      <div style={{fontSize:14,color:C.espresso,lineHeight:1.6,marginBottom:12}}>スタッフの「希望提出」の画面に表示され、カレンダーのその日に印がつきます。休みの予定そのものは見せません。</div>
+      <div style={{fontSize:14,color:C.espresso,lineHeight:1.6,marginBottom:12}}>スタッフの希望提出の画面に「管理者からのお願い」と表示され、その日に印がつきます。</div>
       <div style={{display:"flex",gap:10}}>
         <label style={{flex:1,fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS}}>始まりの日
           <input type="date" aria-label="お願いの始まりの日" value={st} onChange={e => { setSt(e.target.value); if (en < e.target.value) setEn(e.target.value); setErr(""); }} style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
         <label style={{flex:1,fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS}}>終わりの日
           <input type="date" aria-label="お願いの終わりの日" value={en} min={st} onChange={e => { setEn(e.target.value); setErr(""); }} style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4}}/></label>
       </div>
-      <label style={{display:"block",fontSize:13,fontWeight:700,color:C.espresso,fontFamily:SANS,marginTop:12}}>スタッフへのひとこと
-        <textarea aria-label="お願いのひとこと" rows={3} value={note} onChange={e => setNote(e.target.value)}
-          style={{...inputSt,width:"100%",boxSizing:"border-box",marginTop:4,minHeight:80,resize:"vertical",fontSize:15,lineHeight:1.5,color:C.espresso}}/></label>
       <label style={{display:"flex",alignItems:"center",gap:10,marginTop:12,fontSize:15,fontWeight:700,color:C.espresso,cursor:"pointer",minHeight:44}}>
         <input type="checkbox" checked={notify} onChange={e => setNotify(e.target.checked)} style={{width:22,height:22}}/>全員に通知する</label>
       {err && <ErrMsg>{err}</ErrMsg>}
@@ -6430,12 +6427,11 @@ function WishAskAdmin({ ctx }) {
           <div style={{flex:1,fontSize:15,fontWeight:800,color:C.espresso}}>希望のお願い{list.length ? `（${list.length}）` : ""}</div>
           <Btn variant="outline" onClick={() => setOpen(true)} style={{minHeight:38,fontSize:13,padding:"0 12px",gap:4}}><Icon name="plus" size={15}/>お願いする</Btn>
         </div>
-        {list.length === 0 && <div style={{fontSize:13,color:C.espresso,marginTop:6,lineHeight:1.5}}>「この日に入れる人がいると助かる」日を、希望提出の画面でスタッフに伝えられます。</div>}
+        {list.length === 0 && <div style={{fontSize:13,color:C.espresso,marginTop:6,lineHeight:1.5}}>希望を募集したい期間を、希望提出の画面でスタッフに伝えられます。</div>}
         {list.map(a => (
           <div key={a.id} style={{display:"flex",alignItems:"center",gap:8,padding:"8px 0 2px",borderTop:`1px solid ${C.g100}`,marginTop:8}}>
             <div style={{flex:1,minWidth:0}}>
               <div style={{fontSize:14,fontWeight:800,color:C.espresso,fontVariantNumeric:"tabular-nums"}}>{askRange(a)}</div>
-              <div style={{fontSize:13,color:C.espresso,lineHeight:1.5}}>{a.note}</div>
               <div style={{fontSize:12,fontWeight:700,color:C.green}}>この期間に希望を出した人：{cnt(a)}人</div>
             </div>
             <button onClick={() => ctx.setWishAsks(prev => asArr(prev).filter(x => x && x.id !== a.id))} aria-label={`${askRange(a)}のお願いを取り下げる`}
@@ -6458,10 +6454,9 @@ function WishAskBanner({ ctx, mk }) {
         <div key={a.id} style={{marginTop:i ? 10 : 0}}>
           <div style={{display:"flex",alignItems:"center",gap:6,fontSize:13,fontWeight:800,color:C.mocha}}><Icon name="bell" size={15}/>管理者からのお願い</div>
           <div style={{fontSize:16,fontWeight:800,color:C.espresso,marginTop:2,fontVariantNumeric:"tabular-nums"}}>{askRange(a)}</div>
-          <div style={{fontSize:14,color:C.espresso,lineHeight:1.6}}>{a.note}</div>
+          <div style={{fontSize:14,color:C.espresso,lineHeight:1.6}}>{ASK_TEXT}</div>
         </div>
       ))}
-      <div style={{fontSize:12,fontWeight:700,color:C.mocha,marginTop:8}}>カレンダーの「お願い」の日です。入れそうなら希望を出してください。</div>
     </div>
   );
 }
