@@ -1,8 +1,9 @@
 // 管理者だけのデータ（管理者自身の休み）
 //  店舗のデータとは別の、サーバーだけが場所を知っている保存先に置く。スタッフの端末には届かない。
 //  POST { action:"login", ns, pin }           → { token }  管理者PINを確かめて合言葉（60日有効）を返す
-//  POST { action:"get",   ns, token }         → { offDays }
+//  POST { action:"get",   ns, token }         → { offDays, wages }
 //  POST { action:"put",   ns, token, offDays }→ { ok }
+//  POST { action:"putWages", ns, token, wages:{ base, byId:{ "スタッフID": 時給 } } } → { ok }   … 時給も管理者だけ
 const crypto = require("crypto");
 const { FB_URL, NS_RE, fbGet } = require("./_send.js");
 
@@ -28,6 +29,14 @@ function checkPin(pin, stored) {
   return got.length === hex.length && crypto.timingSafeEqual(Buffer.from(got), Buffer.from(hex));
 }
 const put = (path, v) => fetch(`${FB_URL}/${path}.json`, { method: "PUT", body: JSON.stringify(v) });
+const cleanWages = w => {
+  const out = { base: Math.min(100000, Math.max(0, Math.round(Number(w && w.base) || 0))) || 1200, byId: {} };
+  Object.entries((w && w.byId) || {}).slice(0, 300).forEach(([id, v]) => {
+    const n = Math.round(Number(v) || 0);
+    if (/^[\w-]{1,40}$/.test(id) && n > 0 && n <= 100000) out.byId[id] = n;
+  });
+  return out;
+};
 const cleanDays = o => {
   const out = {};
   Object.entries(o && typeof o === "object" ? o : {}).slice(0, 800).forEach(([ds, v]) => {
@@ -62,7 +71,12 @@ module.exports = async (req, res) => {
       res.status(200).json({ token: makeToken(ns) }); return;
     }
     if (!readToken(b.token, ns)) { res.status(401).json({ error: "unauthorized" }); return; }
-    if (b.action === "get") { res.status(200).json({ offDays: (await fbGet(`${root}/offDays`)) || {} }); return; }
+    if (b.action === "get") { res.status(200).json({ offDays: (await fbGet(`${root}/offDays`)) || {}, wages: (await fbGet(`${root}/wages`)) || null }); return; }
+    if (b.action === "putWages") {
+      const r = await put(`${root}/wages`, cleanWages(b.wages));
+      if (!r.ok) throw new Error("HTTP " + r.status);
+      res.status(200).json({ ok: true }); return;
+    }
     if (b.action === "put") {
       const r = await put(`${root}/offDays`, cleanDays(b.offDays));
       if (!r.ok) throw new Error("HTTP " + r.status);
